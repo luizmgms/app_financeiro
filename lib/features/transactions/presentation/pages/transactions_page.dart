@@ -12,12 +12,12 @@ import '../../../accounts/application/providers/account_providers.dart';
 import '../../../accounts/presentation/widgets/transfer_form_dialog.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../credit_cards/application/providers/credit_card_providers.dart';
-import '../../../credit_cards/presentation/widgets/card_purchase_form_dialog.dart';
 import '../../../profile/application/providers/profile_providers.dart';
 import '../../application/controllers/transaction_controller.dart';
 import '../../application/providers/transaction_providers.dart';
 import '../../domain/entities/transaction_entity.dart';
 import '../../domain/entities/transaction_filter.dart';
+import '../widgets/finance_quick_actions_card.dart';
 import '../widgets/transaction_form_dialog.dart';
 import '../widgets/transaction_list_tile.dart';
 
@@ -207,53 +207,15 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                 slivers: [
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              FilledButton.tonalIcon(
-                                onPressed: () => showTransactionFormDialog(
-                                  context,
-                                  initialKind: TransactionKind.income,
-                                ),
-                                icon: const Icon(
-                                  Icons.trending_up_rounded,
-                                  color: AppColors.income,
-                                ),
-                                label: const Text('Lançamento rápido: Receita'),
-                              ),
-                              FilledButton.tonalIcon(
-                                onPressed: () => showTransactionFormDialog(
-                                  context,
-                                  initialKind: TransactionKind.expense,
-                                ),
-                                icon: const Icon(
-                                  Icons.trending_down_rounded,
-                                  color: AppColors.expense,
-                                ),
-                                label: const Text('Lançamento rápido: Despesa'),
-                              ),
-                              if (activeCardsCount > 0)
-                                FilledButton.tonalIcon(
-                                  onPressed: () =>
-                                      showCardPurchaseFormDialog(context),
-                                  icon: const Icon(
-                                    Icons.credit_card_rounded,
-                                    color: AppColors.credit,
-                                  ),
-                                  label: const Text('Compra no cartão'),
-                                ),
-                              if (activeAccountsCount >= 2)
-                                OutlinedButton.icon(
-                                  onPressed: () =>
-                                      showTransferFormDialog(context),
-                                  icon: const Icon(Icons.swap_horiz_rounded),
-                                  label: const Text('Transferência'),
-                                ),
+                          FinanceQuickActionsCard(
+                            hasActiveCards: activeCardsCount > 0,
+                            canTransfer: activeAccountsCount >= 2,
+                            extraSubtitleLabels: const ['recorrentes'],
+                            extraActions: [
                               OutlinedButton.icon(
                                 onPressed: () =>
                                     context.push(AppRoutes.recurring),
@@ -595,7 +557,7 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                     )
                   else
                     SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 96),
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
                       sliver: SliverList.separated(
                         itemCount: filtered.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 10),

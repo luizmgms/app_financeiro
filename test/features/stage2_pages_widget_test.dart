@@ -479,6 +479,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Movimentações'), findsOneWidget);
+    expect(find.text('Ações rápidas'), findsOneWidget);
+    expect(find.text('Nova receita'), findsNothing);
+    expect(find.text('Nova despesa'), findsNothing);
+    expect(find.text('Transferir'), findsNothing);
+    expect(find.text('Recorrentes'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('Ações rápidas'));
+    await tester.pumpAndSettle();
+    expect(find.text('Nova receita'), findsOneWidget);
+    expect(find.text('Nova despesa'), findsOneWidget);
+    expect(find.text('Transferir'), findsOneWidget);
+    expect(find.text('Recorrentes'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

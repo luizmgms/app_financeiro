@@ -14,18 +14,17 @@ import '../../../../core/widgets/status_badge.dart';
 import '../../../../shared/models/date_period.dart';
 import '../../../../shared/providers/app_bootstrap_provider.dart';
 import '../../../../shared/widgets/app_brand_logo.dart';
+import '../../../../shared/widgets/collapsible_section_card.dart';
 import '../../../../shared/widgets/summary_metric_card.dart';
 import '../../../accounts/application/providers/account_providers.dart';
 import '../../../accounts/domain/entities/account_entity.dart';
 import '../../../accounts/presentation/pages/account_statement_page.dart';
 import '../../../accounts/presentation/widgets/account_form_dialog.dart';
-import '../../../accounts/presentation/widgets/transfer_form_dialog.dart';
 import '../../../authentication/application/providers/auth_providers.dart';
 import '../../../budgets/application/providers/budget_providers.dart';
 import '../../../budgets/domain/services/budget_calculator.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../credit_cards/application/providers/credit_card_providers.dart';
-import '../../../credit_cards/presentation/widgets/card_purchase_form_dialog.dart';
 import '../../../notifications/application/controllers/notification_controller.dart';
 import '../../../notifications/application/providers/notification_providers.dart';
 import '../../../profile/application/providers/profile_providers.dart';
@@ -35,6 +34,7 @@ import '../../../reports/presentation/widgets/financial_charts.dart';
 import '../../../transactions/application/controllers/transaction_controller.dart';
 import '../../../transactions/application/providers/transaction_providers.dart';
 import '../../../transactions/domain/entities/transaction_entity.dart';
+import '../../../transactions/presentation/widgets/finance_quick_actions_card.dart';
 import '../../../transactions/presentation/widgets/transaction_form_dialog.dart';
 import '../../../transactions/presentation/widgets/transaction_list_tile.dart';
 
@@ -250,72 +250,54 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                       );
                     },
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                 ],
                 if (bootstrap.firebase.isReady) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      _CompactQuickActionButton(
-                        label: 'Nova receita',
-                        icon: Icons.trending_up_rounded,
-                        iconColor: AppColors.income,
-                        onPressed: () => showTransactionFormDialog(
-                          context,
-                          initialKind: TransactionKind.income,
-                        ),
-                      ),
-                      _CompactQuickActionButton(
-                        label: 'Nova despesa',
-                        icon: Icons.trending_down_rounded,
-                        iconColor: AppColors.expense,
-                        onPressed: () => showTransactionFormDialog(
-                          context,
-                          initialKind: TransactionKind.expense,
-                        ),
-                      ),
-                      if (activeCards.isNotEmpty)
-                        _CompactQuickActionButton(
-                          label: 'Compra no cartão',
-                          icon: Icons.credit_card_rounded,
-                          iconColor: AppColors.credit,
-                          onPressed: () => showCardPurchaseFormDialog(context),
-                        ),
-                      if (activeAccounts.length >= 2)
-                        _CompactQuickActionButton(
-                          label: 'Transferir',
-                          icon: Icons.swap_horiz_rounded,
-                          outlined: true,
-                          onPressed: () => showTransferFormDialog(context),
-                        ),
-                    ],
+                  FinanceQuickActionsCard(
+                    hasActiveCards: activeCards.isNotEmpty,
+                    canTransfer: activeAccounts.length >= 2,
                   ),
                   const SizedBox(height: 10),
                 ],
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    for (final period in DatePeriodType.values)
-                      _CompactPeriodChip(
-                        label: period.label,
-                        selected: _activePeriod.type == period,
-                        onSelected: () => _selectPeriod(period, monthStartDay),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 2),
-                      child: Text(
-                        '${DateFormatter.shortDate(_activePeriod.start, locale: locale)} - '
-                        '${DateFormatter.shortDate(_activePeriod.end, locale: locale)}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 11.5,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                CollapsibleSectionCard(
+                  title: 'Período',
+                  subtitle:
+                      '${DateFormatter.shortDate(_activePeriod.start, locale: locale)} - '
+                      '${DateFormatter.shortDate(_activePeriod.end, locale: locale)}',
+                  icon: Icons.date_range_rounded,
+                  accentColor: AppColors.primaryLight,
+                  trailing: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryLight.withOpacity(0.14),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _activePeriod.type.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primaryLight,
                       ),
                     ),
-                  ],
+                  ),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final period in DatePeriodType.values)
+                        ChoiceChip(
+                          label: Text(period.label),
+                          selected: _activePeriod.type == period,
+                          onSelected: (_) =>
+                              _selectPeriod(period, monthStartDay),
+                        ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 14),
                 LayoutBuilder(
@@ -534,7 +516,7 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
                           const SizedBox(height: 8),
                           if (recentTransactions.isEmpty)
                             Text(
-                              'Nenhuma movimentação registrada ainda. Use os botões acima para fazer seu primeiro lançamento.',
+                              'Nenhuma movimentação registrada ainda. Use as ações rápidas acima para fazer seu primeiro lançamento.',
                               style: theme.textTheme.bodySmall?.copyWith(
                                 color: theme.colorScheme.onSurfaceVariant,
                               ),
@@ -888,84 +870,6 @@ class _DashboardBudgetsCard extends StatelessWidget {
   }
 }
 
-class _CompactQuickActionButton extends StatelessWidget {
-  const _CompactQuickActionButton({
-    required this.label,
-    required this.icon,
-    required this.onPressed,
-    this.iconColor,
-    this.outlined = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback onPressed;
-  final Color? iconColor;
-  final bool outlined;
-
-  @override
-  Widget build(BuildContext context) {
-    const style = ButtonStyle(
-      visualDensity: VisualDensity(horizontal: -2, vertical: -3),
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      minimumSize: MaterialStatePropertyAll(Size(0, 32)),
-      padding: MaterialStatePropertyAll(
-        EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      ),
-      textStyle: MaterialStatePropertyAll(
-        TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-      ),
-    );
-    final iconWidget = Icon(icon, size: 15, color: iconColor);
-    final labelWidget = Text(label, maxLines: 1, softWrap: false);
-
-    if (outlined) {
-      return OutlinedButton.icon(
-        style: style,
-        onPressed: onPressed,
-        icon: iconWidget,
-        label: labelWidget,
-      );
-    }
-
-    return FilledButton.tonalIcon(
-      style: style,
-      onPressed: onPressed,
-      icon: iconWidget,
-      label: labelWidget,
-    );
-  }
-}
-
-class _CompactPeriodChip extends StatelessWidget {
-  const _CompactPeriodChip({
-    required this.label,
-    required this.selected,
-    required this.onSelected,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return ChoiceChip(
-      label: Text(label, maxLines: 1, softWrap: false),
-      selected: selected,
-      onSelected: (_) => onSelected(),
-      visualDensity: const VisualDensity(horizontal: -3, vertical: -3),
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-      labelStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
-            fontSize: 11.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-          ),
-    );
-  }
-}
-
 class _IncomeExpenseChartCard extends StatelessWidget {
   const _IncomeExpenseChartCard({
     required this.period,
@@ -1179,7 +1083,8 @@ class _ModulesDirectoryCard extends StatelessWidget {
   }
 }
 
-/// Card inicial exibindo o saldo individual de todas as contas ativas do usuário.
+/// Card inicial colapsável exibindo o saldo consolidado e, ao expandir,
+/// o saldo individual de todas as contas ativas do usuário.
 class _AccountsBalancesCard extends StatelessWidget {
   const _AccountsBalancesCard({
     required this.accounts,
@@ -1218,141 +1123,90 @@ class _AccountsBalancesCard extends StatelessWidget {
         : '${accounts.length} conta(s) ativa(s)'
             '${archivedCount > 0 ? ' • +$archivedCount arquivada(s)' : ''}';
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
+    return CollapsibleSectionCard(
+      title: 'Saldo das contas',
+      subtitle: subtitleText,
+      icon: Icons.account_balance_wallet_rounded,
+      accentColor: AppColors.primaryLight,
+      trailing: Text(
+        formatMoney(totalBalanceCents),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleSmall?.copyWith(
+          fontWeight: FontWeight.w800,
+          color: totalColor,
+        ),
+      ),
+      child: accounts.isEmpty
+          ? Row(
               children: [
-                Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryLight.withOpacity(0.14),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: const Icon(
-                    Icons.account_balance_wallet_rounded,
-                    size: 17,
-                    color: AppColors.primaryLight,
-                  ),
-                ),
-                const SizedBox(width: 9),
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Saldo das contas',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        subtitleText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 11.5,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    archivedCount > 0
+                        ? 'Todas as contas estão arquivadas no momento.'
+                        : 'Cadastre uma conta para acompanhar seu saldo aqui.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                InkWell(
-                  onTap: onManageAccounts,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                TextButton(
+                  onPressed:
+                      archivedCount > 0 ? onManageAccounts : onAddAccount,
+                  child: Text(
+                    archivedCount > 0 ? 'Gerenciar' : 'Nova conta',
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final columns = constraints.maxWidth >= 860
+                        ? 3
+                        : constraints.maxWidth >= 520
+                            ? 2
+                            : 1;
+                    final tileWidth =
+                        (constraints.maxWidth - (8 * (columns - 1))) / columns;
+
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        Text(
-                          formatMoney(totalBalanceCents),
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            color: totalColor,
+                        for (final account in accounts)
+                          SizedBox(
+                            width: tileWidth,
+                            child: _AccountBalanceMiniTile(
+                              account: account,
+                              balanceText: formatMoney(
+                                account.currentBalanceCents,
+                              ),
+                              backgroundColor: tileColor,
+                              borderColor: tileBorderColor,
+                              onTap: () => onOpenAccount(account),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 18,
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
                       ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: onManageAccounts,
+                    icon: const Icon(
+                      Icons.account_balance_wallet_outlined,
+                      size: 16,
                     ),
+                    label: const Text('Gerenciar contas'),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            if (accounts.isEmpty)
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      archivedCount > 0
-                          ? 'Todas as contas estão arquivadas no momento.'
-                          : 'Cadastre uma conta para acompanhar seu saldo aqui.',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed:
-                        archivedCount > 0 ? onManageAccounts : onAddAccount,
-                    child: Text(
-                      archivedCount > 0 ? 'Gerenciar' : 'Nova conta',
-                    ),
-                  ),
-                ],
-              )
-            else
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final columns = constraints.maxWidth >= 860
-                      ? 3
-                      : constraints.maxWidth >= 520
-                          ? 2
-                          : 1;
-                  final tileWidth =
-                      (constraints.maxWidth - (8 * (columns - 1))) / columns;
-
-                  return Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final account in accounts)
-                        SizedBox(
-                          width: tileWidth,
-                          child: _AccountBalanceMiniTile(
-                            account: account,
-                            balanceText: formatMoney(
-                              account.currentBalanceCents,
-                            ),
-                            backgroundColor: tileColor,
-                            borderColor: tileBorderColor,
-                            onTap: () => onOpenAccount(account),
-                          ),
-                        ),
-                    ],
-                  );
-                },
-              ),
-          ],
-        ),
-      ),
     );
   }
 }

@@ -1069,43 +1069,90 @@ void main() {
             ),
           );
 
-      // DashboardPage: exibe card inicial de saldos por conta, sem card de conexões ativas, com botões compactos sem overflow.
+      // DashboardPage: exibe cards colapsados de saldo, ações rápidas (botões normais) e período (chips normais), sem card técnico.
       await tester.pumpWidget(wrap(const DashboardPage()));
       await tester.pumpAndSettle();
 
       expect(find.byType(AppBrandLogo), findsOneWidget);
       expect(find.text('Saldo das contas'), findsOneWidget);
-      expect(find.text('Conta Corrente'), findsOneWidget);
-      expect(find.text('Poupança'), findsOneWidget);
-      expect(find.textContaining('2.000,00'), findsWidgets);
-      expect(find.textContaining('500,00'), findsWidgets);
+      expect(find.text('Ações rápidas'), findsOneWidget);
+      expect(find.text('Período'), findsOneWidget);
+      expect(find.text('Este mês'), findsOneWidget);
       expect(find.textContaining('2.500,00'), findsWidgets);
+      expect(find.text('Conta Corrente'), findsNothing);
+      expect(find.text('Poupança'), findsNothing);
+      expect(find.text('Nova receita'), findsNothing);
+      expect(find.text('Nova despesa'), findsNothing);
+      expect(find.text('Compra no cartão'), findsNothing);
+      expect(find.text('Transferir'), findsNothing);
+      expect(find.text('Hoje'), findsNothing);
+      expect(find.text('Esta semana'), findsNothing);
+      expect(find.text('Mês anterior'), findsNothing);
+      expect(find.text('Personalizado'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Este mês'), findsNothing);
       expect(
         tester.getTopLeft(find.text('Saldo das contas')).dy,
-        lessThan(tester.getTopLeft(find.text('Nova receita')).dy),
+        lessThan(tester.getTopLeft(find.text('Ações rápidas')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('Ações rápidas')).dy,
+        lessThan(tester.getTopLeft(find.text('Período')).dy),
       );
       expect(find.text('Conexões Ativas e Diagnóstico'), findsNothing);
       expect(find.text('Sincronizado'), findsNothing);
       expect(find.text('Cache Hive ativo'), findsNothing);
+
+      // Expande Período e verifica os ChoiceChips em tamanho normal sem overflow.
+      await tester.tap(find.text('Período'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ChoiceChip, 'Hoje'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Esta semana'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Este mês'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Mês anterior'), findsOneWidget);
+      expect(find.widgetWithText(ChoiceChip, 'Personalizado'), findsOneWidget);
+      final chipSize =
+          tester.getSize(find.widgetWithText(ChoiceChip, 'Hoje'));
+      expect(chipSize.height, greaterThanOrEqualTo(40));
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Hoje'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hoje'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      // Recolhe Período novamente.
+      await tester.tap(find.text('Período'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(ChoiceChip, 'Hoje'), findsNothing);
+
+      // Expande Ações rápidas e verifica os botões em tamanho normal sem overflow.
+      await tester.tap(find.text('Ações rápidas'));
+      await tester.pumpAndSettle();
       expect(find.text('Nova receita'), findsOneWidget);
       expect(find.text('Nova despesa'), findsOneWidget);
       expect(find.text('Compra no cartão'), findsOneWidget);
       expect(find.text('Transferir'), findsOneWidget);
-      expect(find.text('Hoje'), findsOneWidget);
-      expect(find.text('Esta semana'), findsOneWidget);
-      expect(find.text('Este mês'), findsOneWidget);
-      expect(find.text('Mês anterior'), findsOneWidget);
-      expect(find.text('Personalizado'), findsOneWidget);
-
-      final receitaButtonSize =
-          tester.getSize(find.ancestor(of: find.text('Nova receita'), matching: find.bySubtype<ButtonStyleButton>()));
-      expect(receitaButtonSize.height, lessThanOrEqualTo(36));
-      final chipSize =
-          tester.getSize(find.widgetWithText(ChoiceChip, 'Este mês'));
-      expect(chipSize.height, lessThanOrEqualTo(36));
+      final receitaButtonSize = tester.getSize(
+        find.ancestor(
+          of: find.text('Nova receita'),
+          matching: find.bySubtype<ButtonStyleButton>(),
+        ),
+      );
+      expect(receitaButtonSize.height, greaterThanOrEqualTo(38));
       expect(tester.takeException(), isNull);
 
-      // Tocar em uma conta no card inicial abre seu extrato individual sem erros.
+      // Recolhe Ações rápidas novamente.
+      await tester.tap(find.text('Ações rápidas'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nova receita'), findsNothing);
+
+      // Expande Saldo das contas para visualizar cada conta e abrir o extrato individual.
+      await tester.tap(find.text('Saldo das contas'));
+      await tester.pumpAndSettle();
+      expect(find.text('Conta Corrente'), findsOneWidget);
+      expect(find.text('Poupança'), findsOneWidget);
+      expect(find.textContaining('2.000,00'), findsWidgets);
+      expect(find.textContaining('500,00'), findsWidgets);
+      expect(find.text('Gerenciar contas'), findsOneWidget);
+
       await tester.tap(find.text('Conta Corrente'));
       await tester.pumpAndSettle();
       expect(find.byType(AccountStatementPage), findsOneWidget);
