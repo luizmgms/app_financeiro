@@ -54,7 +54,8 @@ class _RegisterPageState extends ConsumerState<RegisterPage> {
 
     return AuthScaffold(
       title: 'Criar nova conta',
-      subtitle: 'Seus dados financeiros ficam isolados e protegidos por usuário.',
+      subtitle:
+          'Cadastro permitido apenas para e-mails pré-aprovados pelo administrador.',
       showBackToLogin: true,
       child: Form(
         key: _formKey,

@@ -127,6 +127,8 @@ class _E2eAuthRepo implements AuthRepository {
     uid: 'uid_e2e',
     email: 'luiz@financecontrol.app',
     displayName: 'Luiz Magno',
+    emailVerified: true,
+    isApproved: true,
     providerIds: ['password'],
   );
 

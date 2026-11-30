@@ -59,7 +59,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
     return AuthScaffold(
       title: 'Entrar na conta',
-      subtitle: 'Acesse suas finanças sincronizadas com segurança.',
+      subtitle:
+          'Acesse suas finanças sincronizadas. Restrito a e-mails pré-aprovados.',
       child: Form(
         key: _formKey,
         child: Column(

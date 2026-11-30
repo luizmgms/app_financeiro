@@ -123,10 +123,94 @@ beforeEach(async () => {
   await testEnv.clearStorage();
 });
 
+const APPROVED_USER_CLAIMS = { approved: true, email_verified: true, role: "user" };
+const APPROVED_ADMIN_CLAIMS = { approved: true, email_verified: true, role: "admin" };
+
+test("Firestore Rules: bloqueia não aprovados, e-mail não verificado e protege allowed_emails", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("allowed_emails").doc("luiz.mg.ms@gmail.com").set({
+      email: "luiz.mg.ms@gmail.com",
+      role: "admin",
+      enabled: true,
+      notes: "Administrador principal",
+      createdAt: nowDate(),
+      updatedAt: nowDate(),
+    });
+  });
+
+  const unapprovedDb = testEnv
+    .authenticatedContext("intruso", { approved: false, email_verified: true })
+    .firestore();
+  const unverifiedDb = testEnv
+    .authenticatedContext("pendente", { approved: true, email_verified: false })
+    .firestore();
+  const standardUserDb = testEnv
+    .authenticatedContext("alice", APPROVED_USER_CLAIMS)
+    .firestore();
+  const adminDb = testEnv
+    .authenticatedContext("admin_luiz", APPROVED_ADMIN_CLAIMS)
+    .firestore();
+
+  // Sem claim approved=true ou sem email_verified=true não acessa users/{uid}.
+  await assertFails(unapprovedDb.collection("users").doc("intruso").get());
+  await assertFails(
+    unapprovedDb
+      .collection("users")
+      .doc("intruso")
+      .collection("profile")
+      .doc("main")
+      .set(validProfileDoc("intruso")),
+  );
+  await assertFails(unverifiedDb.collection("users").doc("pendente").get());
+  await assertFails(
+    unverifiedDb
+      .collection("users")
+      .doc("pendente")
+      .collection("profile")
+      .doc("main")
+      .set(validProfileDoc("pendente")),
+  );
+
+  // Storage também bloqueia usuários sem approved=true ou email_verified=true.
+  const tinyJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+  await assertFails(
+    testEnv
+      .authenticatedContext("intruso", { approved: false, email_verified: true })
+      .storage()
+      .ref("users/intruso/transactions/tx_1/a.jpg")
+      .put(tinyJpg, { contentType: "image/jpeg" })
+      .then((snap) => snap),
+  );
+  await assertFails(
+    testEnv
+      .authenticatedContext("pendente", { approved: true, email_verified: false })
+      .storage()
+      .ref("users/pendente/transactions/tx_1/a.jpg")
+      .put(tinyJpg, { contentType: "image/jpeg" })
+      .then((snap) => snap),
+  );
+
+  // allowed_emails: somente admin aprovado lê; ninguém grava direto do cliente.
+  await assertFails(
+    standardUserDb.collection("allowed_emails").doc("luiz.mg.ms@gmail.com").get(),
+  );
+  await assertSucceeds(
+    adminDb.collection("allowed_emails").doc("luiz.mg.ms@gmail.com").get(),
+  );
+  await assertFails(
+    adminDb.collection("allowed_emails").doc("hacker@teste.com").set({
+      email: "hacker@teste.com",
+      role: "admin",
+      enabled: true,
+    }),
+  );
+});
+
 test("Firestore Rules: isolamento estrito entre usuários e bloqueio não autenticado", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  const aliceDb = testEnv.authenticatedContext("alice").firestore();
-  const bobDb = testEnv.authenticatedContext("bob").firestore();
+  const aliceDb = testEnv.authenticatedContext("alice", APPROVED_USER_CLAIMS).firestore();
+  const bobDb = testEnv.authenticatedContext("bob", APPROVED_USER_CLAIMS).firestore();
 
   await assertFails(unauthDb.collection("users").doc("alice").get());
   await assertFails(
@@ -183,7 +267,7 @@ test("Firestore Rules: isolamento estrito entre usuários e bloqueio não autent
 });
 
 test("Firestore Rules Red-Team: bloqueia valores negativos/overflow, mutação de createdAt/uid e adulteração da cota IA", async () => {
-  const aliceDb = testEnv.authenticatedContext("alice").firestore();
+  const aliceDb = testEnv.authenticatedContext("alice", APPROVED_USER_CLAIMS).firestore();
   const aliceRoot = aliceDb.collection("users").doc("alice");
 
   // Rejeita transação com valor <= 0, valor acima do teto ou tipo/status inválido.
@@ -401,8 +485,8 @@ test("Firestore Rules Red-Team: bloqueia valores negativos/overflow, mutação d
 });
 
 test("Storage Rules Red-Team: aceita JPG/PDF no escopo de transações e bloqueia XSS HTML, oversize e acesso cruzado", async () => {
-  const aliceStorage = testEnv.authenticatedContext("alice").storage();
-  const bobStorage = testEnv.authenticatedContext("bob").storage();
+  const aliceStorage = testEnv.authenticatedContext("alice", APPROVED_USER_CLAIMS).storage();
+  const bobStorage = testEnv.authenticatedContext("bob", APPROVED_USER_CLAIMS).storage();
   const tinyJpg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
   const tinyHtml = new Uint8Array(Buffer.from("<script>alert(1)</script>"));
 
@@ -463,7 +547,7 @@ test("Storage Rules Red-Team: aceita JPG/PDF no escopo de transações e bloquei
 });
 
 test("Integração Firestore Emulator: contas, transferência atômica, fatura e exclusão recursiva LGPD", async () => {
-  const aliceDb = testEnv.authenticatedContext("alice").firestore();
+  const aliceDb = testEnv.authenticatedContext("alice", APPROVED_USER_CLAIMS).firestore();
   const userRef = aliceDb.collection("users").doc("alice");
 
   await assertSucceeds(userRef.set({ uid: "alice", email: "alice@financecontrol.app" }));

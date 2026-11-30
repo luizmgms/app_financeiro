@@ -6,7 +6,9 @@ import 'package:finance_control/core/routes/app_routes.dart';
 import 'package:finance_control/core/services/local_storage_service.dart';
 import 'package:finance_control/features/authentication/application/controllers/auth_controller.dart';
 import 'package:finance_control/features/authentication/application/providers/auth_providers.dart';
+import 'package:finance_control/features/authentication/domain/entities/allowed_email_entry.dart';
 import 'package:finance_control/features/authentication/domain/entities/auth_user.dart';
+import 'package:finance_control/features/authentication/domain/repositories/access_control_repository.dart';
 import 'package:finance_control/features/authentication/domain/repositories/auth_repository.dart';
 import 'package:finance_control/features/profile/application/controllers/profile_controller.dart';
 import 'package:finance_control/features/profile/application/providers/profile_providers.dart';
@@ -24,6 +26,7 @@ class _FakeAuthRepository implements AuthRepository {
       StreamController<AuthUser?>.broadcast();
   AuthUser? _user;
   bool shouldFailLogin = false;
+  bool registerAsVerified = true;
 
   @override
   Stream<AuthUser?> authStateChanges() => _controller.stream;
@@ -44,6 +47,8 @@ class _FakeAuthRepository implements AuthRepository {
       uid: 'uid-1',
       email: email,
       displayName: 'Maria Silva',
+      emailVerified: true,
+      isApproved: true,
       providerIds: const ['password'],
     );
     _controller.add(_user);
@@ -61,6 +66,8 @@ class _FakeAuthRepository implements AuthRepository {
       uid: 'uid-2',
       email: email,
       displayName: name,
+      emailVerified: registerAsVerified,
+      isApproved: true,
       providerIds: const ['password'],
     );
     _controller.add(_user);
@@ -74,6 +81,8 @@ class _FakeAuthRepository implements AuthRepository {
       uid: 'uid-google',
       email: 'google@teste.com',
       displayName: 'Conta Google',
+      emailVerified: true,
+      isApproved: true,
       providerIds: ['google.com'],
     );
     _controller.add(_user);
@@ -127,6 +136,58 @@ class _FakeAuthRepository implements AuthRepository {
 
   void dispose() {
     _controller.close();
+  }
+}
+
+class _FakeAccessControlRepository implements AccessControlRepository {
+  _FakeAccessControlRepository(this.callLog, this.authRepo);
+
+  final List<String> callLog;
+  final _FakeAuthRepository authRepo;
+  bool nextReloadVerified = false;
+  bool nextReloadApproved = true;
+
+  @override
+  Future<void> sendEmailVerification() async {
+    callLog.add('sendEmailVerification');
+  }
+
+  @override
+  Future<AuthUser?> reloadAndRefreshSession() async {
+    callLog.add('reloadAndRefreshSession');
+    final current = authRepo.currentUser;
+    if (current == null) return null;
+    final updated = AuthUser(
+      uid: current.uid,
+      email: current.email,
+      displayName: current.displayName,
+      emailVerified: nextReloadVerified,
+      isApproved: nextReloadApproved,
+      isAdmin: current.isAdmin,
+      providerIds: current.providerIds,
+    );
+    authRepo._user = updated;
+    authRepo._controller.add(updated);
+    return updated;
+  }
+
+  @override
+  Stream<List<AllowedEmailEntry>> watchAllowedEmails() =>
+      Stream.value(const []);
+
+  @override
+  Future<void> upsertAllowedEmail({
+    required String email,
+    required String role,
+    required bool enabled,
+    String? notes,
+  }) async {
+    callLog.add('upsertAllowedEmail:$email');
+  }
+
+  @override
+  Future<void> deleteAllowedEmail({required String email}) async {
+    callLog.add('deleteAllowedEmail:$email');
   }
 }
 
@@ -213,20 +274,89 @@ void main() {
         AppRoutes.dashboard,
       );
     });
+
+    test('redirects unverified or unapproved users to /verify-email', () {
+      expect(
+        resolveAuthRedirect(
+          firebaseReady: true,
+          isAuthenticated: true,
+          isAuthLoading: false,
+          isEmailVerified: false,
+          isApproved: true,
+          currentLocation: AppRoutes.dashboard,
+        ),
+        AppRoutes.verifyEmail,
+      );
+
+      expect(
+        resolveAuthRedirect(
+          firebaseReady: true,
+          isAuthenticated: true,
+          isAuthLoading: false,
+          isEmailVerified: true,
+          isApproved: false,
+          currentLocation: AppRoutes.dashboard,
+        ),
+        AppRoutes.verifyEmail,
+      );
+
+      expect(
+        resolveAuthRedirect(
+          firebaseReady: true,
+          isAuthenticated: true,
+          isAuthLoading: false,
+          isEmailVerified: false,
+          isApproved: true,
+          currentLocation: AppRoutes.verifyEmail,
+        ),
+        isNull,
+      );
+    });
+
+    test('guards admin route /settings/allowed-emails for non-admin users', () {
+      expect(
+        resolveAuthRedirect(
+          firebaseReady: true,
+          isAuthenticated: true,
+          isAuthLoading: false,
+          isEmailVerified: true,
+          isApproved: true,
+          isAdmin: false,
+          currentLocation: AppRoutes.allowedEmails,
+        ),
+        AppRoutes.settings,
+      );
+
+      expect(
+        resolveAuthRedirect(
+          firebaseReady: true,
+          isAuthenticated: true,
+          isAuthLoading: false,
+          isEmailVerified: true,
+          isApproved: true,
+          isAdmin: true,
+          currentLocation: AppRoutes.allowedEmails,
+        ),
+        isNull,
+      );
+    });
   });
 
   group('AuthController & ProfileController', () {
     late _FakeAuthRepository authRepo;
+    late _FakeAccessControlRepository accessRepo;
     late _FakeProfileRepository profileRepo;
     late ProviderContainer container;
 
     setUp(() {
       authRepo = _FakeAuthRepository();
+      accessRepo = _FakeAccessControlRepository(authRepo.callLog, authRepo);
       profileRepo = _FakeProfileRepository(authRepo.callLog);
       container = ProviderContainer(
         overrides: [
           localStorageServiceProvider.overrideWithValue(LocalStorageService()),
           authRepositoryProvider.overrideWithValue(authRepo),
+          accessControlRepositoryProvider.overrideWithValue(accessRepo),
           profileRepositoryProvider.overrideWithValue(profileRepo),
         ],
       );
@@ -250,6 +380,40 @@ void main() {
       expect(ok, isTrue);
       expect(authRepo.callLog, ['registerWithEmail', 'ensureProfile']);
       expect(profileRepo.savedProfile?.displayName, 'Carlos Souza');
+    });
+
+    test(
+        'registerWithEmail sends verification and skips ensureProfile when email is unverified',
+        () async {
+      authRepo.registerAsVerified = false;
+      final ok = await container
+          .read(authControllerProvider.notifier)
+          .registerWithEmail(
+            name: 'Luiz Pendente',
+            email: 'luiz.sousa@tre-pi.jus.br',
+            password: 'password123',
+          );
+
+      expect(ok, isTrue);
+      expect(authRepo.callLog, ['registerWithEmail', 'sendEmailVerification']);
+      expect(profileRepo.savedProfile, isNull);
+
+      accessRepo.nextReloadVerified = false;
+      final refreshedBeforeVerify = await container
+          .read(authControllerProvider.notifier)
+          .refreshVerificationAndAccess();
+      expect(refreshedBeforeVerify, isFalse);
+      expect(
+        container.read(authControllerProvider).errorMessage,
+        contains('não verificado'),
+      );
+
+      accessRepo.nextReloadVerified = true;
+      final refreshedAfterVerify = await container
+          .read(authControllerProvider.notifier)
+          .refreshVerificationAndAccess();
+      expect(refreshedAfterVerify, isTrue);
+      expect(profileRepo.savedProfile?.email, 'luiz.sousa@tre-pi.jus.br');
     });
 
     test('signInWithEmail surfaces AuthFailure message cleanly', () async {

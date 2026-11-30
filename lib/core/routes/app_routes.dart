@@ -11,6 +11,7 @@ abstract final class AppRoutes {
   static const String login = '/login';
   static const String register = '/register';
   static const String forgotPassword = '/forgot-password';
+  static const String verifyEmail = '/verify-email';
 
   // Módulos secundários acessíveis a partir das telas principais e atalhos.
   static const String recurring = '/recurring';
@@ -20,6 +21,7 @@ abstract final class AppRoutes {
   static const String notifications = '/notifications';
   static const String profile = '/profile';
   static const String aiAssistant = '/ai-assistant';
+  static const String allowedEmails = '/settings/allowed-emails';
 
   static const Set<String> publicAuthRoutes = {
     login,

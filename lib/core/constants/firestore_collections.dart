@@ -1,5 +1,6 @@
 /// Constantes de coleções do Cloud Firestore conforme modelagem por usuário.
 abstract final class FirestoreCollections {
+  static const String allowedEmails = 'allowed_emails';
   static const String users = 'users';
   static const String profile = 'profile';
   static const String accounts = 'accounts';

@@ -4,9 +4,11 @@ import 'package:go_router/go_router.dart';
 import '../../features/accounts/presentation/pages/accounts_page.dart';
 import '../../features/ai_assistant/presentation/pages/ai_assistant_page.dart';
 import '../../features/authentication/application/providers/auth_providers.dart';
+import '../../features/authentication/presentation/pages/allowed_emails_page.dart';
 import '../../features/authentication/presentation/pages/forgot_password_page.dart';
 import '../../features/authentication/presentation/pages/login_page.dart';
 import '../../features/authentication/presentation/pages/register_page.dart';
+import '../../features/authentication/presentation/pages/verify_email_page.dart';
 import '../../features/budgets/presentation/pages/budgets_page.dart';
 import '../../features/categories/presentation/pages/categories_page.dart';
 import '../../features/credit_cards/presentation/pages/credit_cards_page.dart';
@@ -36,6 +38,9 @@ String? resolveAuthRedirect({
   required bool isAuthenticated,
   required bool isAuthLoading,
   required String currentLocation,
+  bool isEmailVerified = true,
+  bool isApproved = true,
+  bool isAdmin = false,
 }) {
   if (!firebaseReady || isAuthLoading) {
     return null;
@@ -43,12 +48,22 @@ String? resolveAuthRedirect({
 
   final isPublicAuthRoute = AppRoutes.publicAuthRoutes.contains(currentLocation);
 
-  if (!isAuthenticated && !isPublicAuthRoute) {
-    return AppRoutes.login;
+  if (!isAuthenticated) {
+    return isPublicAuthRoute ? null : AppRoutes.login;
   }
 
-  if (isAuthenticated && isPublicAuthRoute) {
+  if (!isEmailVerified || !isApproved) {
+    return currentLocation == AppRoutes.verifyEmail
+        ? null
+        : AppRoutes.verifyEmail;
+  }
+
+  if (isPublicAuthRoute || currentLocation == AppRoutes.verifyEmail) {
     return AppRoutes.dashboard;
+  }
+
+  if (currentLocation == AppRoutes.allowedEmails && !isAdmin) {
+    return AppRoutes.settings;
   }
 
   return null;
@@ -66,12 +81,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     redirect: (context, state) {
       final bootstrap = ref.read(appBootstrapStateProvider);
       final authAsync = ref.read(authStateChangesProvider);
+      final sessionUser = authAsync.valueOrNull;
 
       return resolveAuthRedirect(
         firebaseReady: bootstrap.firebase.isReady,
-        isAuthenticated: authAsync.valueOrNull != null,
+        isAuthenticated: sessionUser != null,
         isAuthLoading: authAsync.isLoading,
         currentLocation: state.matchedLocation,
+        isEmailVerified: sessionUser?.emailVerified ?? false,
+        isApproved: sessionUser?.isApproved ?? false,
+        isAdmin: sessionUser?.isAdmin ?? false,
       );
     },
     routes: [
@@ -144,6 +163,16 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.forgotPassword,
         parentNavigatorKey: _rootNavigatorKey,
         builder: (context, state) => const ForgotPasswordPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.verifyEmail,
+        parentNavigatorKey: _rootNavigatorKey,
+        builder: (context, state) => const VerifyEmailPage(),
+      ),
+      GoRoute(
+        path: AppRoutes.allowedEmails,
+        parentNavigatorKey: _rootNavigatorKey,
+        builder: (context, state) => const AllowedEmailsPage(),
       ),
       GoRoute(
         path: AppRoutes.recurring,

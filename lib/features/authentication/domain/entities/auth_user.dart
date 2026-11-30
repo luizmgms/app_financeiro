@@ -8,6 +8,8 @@ class AuthUser extends Equatable {
     required this.displayName,
     this.photoUrl,
     this.emailVerified = false,
+    this.isApproved = true,
+    this.isAdmin = false,
     this.providerIds = const [],
   });
 
@@ -16,10 +18,13 @@ class AuthUser extends Equatable {
   final String displayName;
   final String? photoUrl;
   final bool emailVerified;
+  final bool isApproved;
+  final bool isAdmin;
   final List<String> providerIds;
 
   bool get hasPasswordProvider => providerIds.contains('password');
   bool get hasGoogleProvider => providerIds.contains('google.com');
+  bool get canAccessWorkspace => emailVerified && isApproved;
 
   @override
   List<Object?> get props => [
@@ -28,6 +33,8 @@ class AuthUser extends Equatable {
         displayName,
         photoUrl,
         emailVerified,
+        isApproved,
+        isAdmin,
         providerIds,
       ];
 }

@@ -40,8 +40,20 @@ class AuthController extends Notifier<AuthActionState> {
         email: email,
         password: password,
       );
-      await profileRepo.ensureProfile(user: user);
-      state = const AuthActionState();
+      if (user.canAccessWorkspace) {
+        await profileRepo.ensureProfile(user: user);
+        state = const AuthActionState();
+      } else if (!user.emailVerified) {
+        state = const AuthActionState(
+          infoMessage:
+              'Verifique seu e-mail para liberar o acesso à sua conta.',
+        );
+      } else {
+        state = const AuthActionState(
+          infoMessage:
+              'Sessão aguardando atualização de autorização do administrador.',
+        );
+      }
       return true;
     } on Failure catch (failure) {
       state = AuthActionState(errorMessage: failure.message);
@@ -68,8 +80,24 @@ class AuthController extends Notifier<AuthActionState> {
         email: email,
         password: password,
       );
-      await profileRepo.ensureProfile(user: user);
-      state = const AuthActionState();
+      if (user.canAccessWorkspace) {
+        await profileRepo.ensureProfile(user: user);
+        state = const AuthActionState();
+      } else {
+        if (!user.emailVerified) {
+          try {
+            await ref
+                .read(accessControlRepositoryProvider)
+                .sendEmailVerification();
+          } catch (_) {
+            // Caso o envio automático falhe, o usuário pode reenviar na tela de verificação.
+          }
+        }
+        state = const AuthActionState(
+          infoMessage:
+              'Cadastro pré-aprovado criado! Enviamos um link de confirmação para o seu e-mail.',
+        );
+      }
       return true;
     } on Failure catch (failure) {
       state = AuthActionState(errorMessage: failure.message);
@@ -88,7 +116,9 @@ class AuthController extends Notifier<AuthActionState> {
       final authRepo = ref.read(authRepositoryProvider);
       final profileRepo = ref.read(profileRepositoryProvider);
       final user = await authRepo.signInWithGoogle();
-      await profileRepo.ensureProfile(user: user);
+      if (user.canAccessWorkspace) {
+        await profileRepo.ensureProfile(user: user);
+      }
       state = const AuthActionState();
       return true;
     } on Failure catch (failure) {
@@ -97,6 +127,67 @@ class AuthController extends Notifier<AuthActionState> {
     } catch (_) {
       state = const AuthActionState(
         errorMessage: 'Erro ao autenticar com a conta Google.',
+      );
+      return false;
+    }
+  }
+
+  Future<bool> sendEmailVerification() async {
+    state = const AuthActionState(isLoading: true);
+    try {
+      await ref.read(accessControlRepositoryProvider).sendEmailVerification();
+      state = const AuthActionState(
+        infoMessage:
+            'Enviamos um novo link de verificação. Confira sua caixa de entrada e spam.',
+      );
+      return true;
+    } on Failure catch (failure) {
+      state = AuthActionState(errorMessage: failure.message);
+      return false;
+    } catch (_) {
+      state = const AuthActionState(
+        errorMessage: 'Não foi possível enviar o e-mail de verificação.',
+      );
+      return false;
+    }
+  }
+
+  Future<bool> refreshVerificationAndAccess() async {
+    state = const AuthActionState(isLoading: true);
+    try {
+      final accessRepo = ref.read(accessControlRepositoryProvider);
+      final profileRepo = ref.read(profileRepositoryProvider);
+      final refreshed = await accessRepo.reloadAndRefreshSession();
+      if (refreshed == null) {
+        state = const AuthActionState(
+          errorMessage: 'Sessão encerrada. Faça login novamente.',
+        );
+        return false;
+      }
+      if (!refreshed.emailVerified) {
+        state = const AuthActionState(
+          errorMessage:
+              'Seu e-mail ainda consta como não verificado. Clique no link enviado para sua caixa de entrada.',
+        );
+        return false;
+      }
+      if (!refreshed.isApproved) {
+        state = const AuthActionState(
+          errorMessage:
+              'Acesso ainda não autorizado no token atual. Saia e entre novamente para atualizar sua permissão.',
+        );
+        return false;
+      }
+
+      await profileRepo.ensureProfile(user: refreshed);
+      state = const AuthActionState();
+      return true;
+    } on Failure catch (failure) {
+      state = AuthActionState(errorMessage: failure.message);
+      return false;
+    } catch (_) {
+      state = const AuthActionState(
+        errorMessage: 'Não foi possível verificar o status da conta agora.',
       );
       return false;
     }

@@ -34,6 +34,8 @@ class _Stage2AuthRepo implements AuthRepository {
     uid: 'u1',
     email: 'luiz@financecontrol.app',
     displayName: 'Luiz',
+    emailVerified: true,
+    isApproved: true,
   );
   @override
   Stream<AuthUser?> authStateChanges() => Stream.value(_user);

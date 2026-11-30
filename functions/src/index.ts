@@ -1,8 +1,21 @@
 import * as admin from "firebase-admin";
 import { requiresAPI } from "firebase-functions";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
+import {
+  beforeUserCreated,
+  beforeUserSignedIn,
+} from "firebase-functions/v2/identity";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { logger } from "firebase-functions/v2";
+import {
+  AllowedEmailRole,
+  assertCallerApproved,
+  createFirestoreAllowedEmailStore,
+  evaluateBlockingAccess,
+  handleManageAllowedEmailRequest,
+  isEmailAllowedInStore,
+  normalizeEmail,
+} from "./access_control";
 import {
   getAccountingMonthWindow,
   resolveAccountingYearMonth,
@@ -33,8 +46,31 @@ if (admin.apps.length === 0) {
 }
 
 const db = admin.firestore();
+const allowedEmailStore = createFirestoreAllowedEmailStore(db);
 const REGION = "us-central1";
 const ENFORCE_APP_CHECK = process.env.ENFORCE_APP_CHECK === "true";
+
+async function syncAuthUserClaimsByEmail(
+  email: string,
+  claims: { approved: boolean; role: AllowedEmailRole },
+): Promise<void> {
+  try {
+    const userRecord = await admin.auth().getUserByEmail(email);
+    await admin.auth().setCustomUserClaims(userRecord.uid, claims);
+    if (!claims.approved) {
+      await admin.auth().revokeRefreshTokens(userRecord.uid);
+    }
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code)
+        : "";
+    if (code === "auth/user-not-found") {
+      return;
+    }
+    throw err;
+  }
+}
 
 interface SyncStats {
   generatedOccurrences: number;
@@ -516,6 +552,21 @@ export const scheduledFinanceAutomation = onSchedule(
 
     for (const userDoc of usersSnap.docs) {
       try {
+        let userEmail = normalizeEmail(userDoc.data()?.email);
+        if (!userEmail) {
+          const profileSnap = await userDoc.ref
+            .collection("profile")
+            .doc("main")
+            .get();
+          userEmail = normalizeEmail(profileSnap.data()?.email);
+        }
+        const allowed = await isEmailAllowedInStore(
+          allowedEmailStore,
+          userEmail,
+        );
+        if (!allowed) {
+          continue;
+        }
         const res = await syncUserAutomation(userDoc.id, now);
         totalGenerated += res.generatedOccurrences;
         totalAlerts += res.createdAlerts;
@@ -535,6 +586,66 @@ export const scheduledFinanceAutomation = onSchedule(
 );
 
 /**
+ * Blocking Function (Identity Platform): impede a criação de novas contas
+ * cujo e-mail não esteja pré-aprovado em `allowed_emails`.
+ */
+export const beforeUserCreatedAuth = beforeUserCreated(
+  { region: REGION },
+  async (event) => {
+    const result = await evaluateBlockingAccess({
+      store: allowedEmailStore,
+      email: event.data?.email,
+      mode: "create",
+    });
+    return {
+      customClaims: result.customClaims,
+    };
+  },
+);
+
+/**
+ * Blocking Function (Identity Platform): valida a pré-aprovação a cada login
+ * (Google ou E-mail/Senha) e sincroniza as Custom Claims de acesso/papel.
+ */
+export const beforeUserSignedInAuth = beforeUserSignedIn(
+  { region: REGION },
+  async (event) => {
+    const result = await evaluateBlockingAccess({
+      store: allowedEmailStore,
+      email: event.data?.email,
+      mode: "signin",
+    });
+    return {
+      customClaims: result.customClaims,
+    };
+  },
+);
+
+/**
+ * Permite que administradores pré-aprovem, desativem ou removam e-mails
+ * na coleção `allowed_emails`, sincronizando as Custom Claims no Auth.
+ */
+export const manageAllowedEmail = onCall(
+  {
+    region: REGION,
+    cors: true,
+    enforceAppCheck: ENFORCE_APP_CHECK,
+  },
+  async (request) => {
+    const data =
+      request.data && typeof request.data === "object"
+        ? (request.data as Record<string, unknown>)
+        : {};
+    return handleManageAllowedEmailRequest({
+      store: allowedEmailStore,
+      auth: request.auth,
+      requestData: data,
+      syncAuthUserClaims: syncAuthUserClaimsByEmail,
+    });
+  },
+);
+
+/**
  * Gatilho autenticado sob demanda para sincronizar recorrências e alertas do usuário.
  */
 export const syncAutomationOnDemand = onCall(
@@ -544,10 +655,8 @@ export const syncAutomationOnDemand = onCall(
     enforceAppCheck: ENFORCE_APP_CHECK,
   },
   async (request) => {
-    if (!request.auth?.uid) {
-      throw new HttpsError("unauthenticated", "Usuário não autenticado.");
-    }
-    return syncUserAutomation(request.auth.uid, new Date());
+    const uid = assertCallerApproved(request.auth);
+    return syncUserAutomation(uid, new Date());
   },
 );
 
@@ -566,16 +675,14 @@ export const aiAssistantQuery = onCall(
     maxInstances: 20,
   },
   async (request) => {
-    if (!request.auth?.uid) {
-      throw new HttpsError("unauthenticated", "Usuário não autenticado.");
-    }
+    const uid = assertCallerApproved(request.auth);
     const data =
       request.data && typeof request.data === "object"
         ? (request.data as Record<string, unknown>)
         : {};
     return handleAiAssistantRequest({
       db,
-      uid: request.auth.uid,
+      uid,
       requestData: data,
     });
   },
@@ -593,10 +700,7 @@ export const deleteUserAccountData = onCall(
     timeoutSeconds: 60,
   },
   async (request) => {
-    const uid = request.auth?.uid;
-    if (!uid) {
-      throw new HttpsError("unauthenticated", "Usuário não autenticado.");
-    }
+    const uid = assertCallerApproved(request.auth);
 
     return purgeUserAccountData({
       uid,

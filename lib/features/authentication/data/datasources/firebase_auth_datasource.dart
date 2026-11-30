@@ -15,15 +15,71 @@ class FirebaseAuthDatasource {
 
   final FirebaseAuth? _firebaseAuth;
   final GoogleSignIn? _googleSignIn;
+  final Map<String, ({bool isApproved, bool isAdmin})> _claimsCache = {};
 
   FirebaseAuth get _auth => _firebaseAuth ?? FirebaseAuth.instance;
   GoogleSignIn get _google => _googleSignIn ?? GoogleSignIn();
 
   Stream<AuthUser?> authStateChanges() {
-    return _auth.authStateChanges().map(_mapUser);
+    return _auth.idTokenChanges().asyncMap(
+          (user) => mapUserWithClaims(user),
+        );
   }
 
-  AuthUser? get currentUser => _mapUser(_auth.currentUser);
+  AuthUser? get currentUser {
+    final user = _auth.currentUser;
+    if (user == null) return null;
+    final cached = _claimsCache[user.uid];
+    return _mapUser(
+      user,
+      isApproved: cached?.isApproved ?? false,
+      isAdmin: cached?.isAdmin ?? false,
+    );
+  }
+
+  Future<AuthUser?> mapUserWithClaims(
+    User? user, {
+    bool forceRefresh = false,
+  }) async {
+    if (user == null) return null;
+    var isApproved = false;
+    var isAdmin = false;
+    try {
+      final tokenResult = await user.getIdTokenResult(forceRefresh);
+      final claims = tokenResult.claims ?? const <String, dynamic>{};
+      isApproved = claims['approved'] == true;
+      isAdmin = claims['role'] == 'admin';
+      _claimsCache[user.uid] = (isApproved: isApproved, isAdmin: isAdmin);
+    } catch (_) {
+      final cached = _claimsCache[user.uid];
+      isApproved = cached?.isApproved ?? false;
+      isAdmin = cached?.isAdmin ?? false;
+    }
+    return _mapUser(user, isApproved: isApproved, isAdmin: isAdmin);
+  }
+
+  Future<void> sendEmailVerification() async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw const AuthFailure('Nenhum usuário autenticado.');
+    }
+    try {
+      await user.sendEmailVerification();
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
+
+  Future<AuthUser?> reloadAndRefreshSession() async {
+    final user = _auth.currentUser;
+    if (user == null) return null;
+    try {
+      await user.reload();
+      return await mapUserWithClaims(_auth.currentUser, forceRefresh: true);
+    } on FirebaseAuthException catch (e) {
+      throw _mapAuthException(e);
+    }
+  }
 
   Future<AuthUser> signInWithEmail({
     required String email,
@@ -34,7 +90,7 @@ class FirebaseAuthDatasource {
         email: email.trim(),
         password: password,
       );
-      final user = _mapUser(credential.user);
+      final user = await mapUserWithClaims(credential.user);
       if (user == null) {
         throw const AuthFailure('Não foi possível obter os dados da sessão.');
       }
@@ -60,7 +116,10 @@ class FirebaseAuthDatasource {
       }
       await firebaseUser.updateDisplayName(name.trim());
       await firebaseUser.reload();
-      final refreshed = _mapUser(_auth.currentUser ?? firebaseUser);
+      final refreshed = await mapUserWithClaims(
+        _auth.currentUser ?? firebaseUser,
+        forceRefresh: true,
+      );
       if (refreshed == null) {
         throw const AuthFailure('Usuário criado, mas sessão indisponível.');
       }
@@ -81,7 +140,7 @@ class FirebaseAuthDatasource {
     try {
       if (kIsWeb) {
         final credential = await _auth.signInWithPopup(GoogleAuthProvider());
-        final user = _mapUser(credential.user);
+        final user = await mapUserWithClaims(credential.user);
         if (user == null) {
           throw const AuthFailure('Login com Google não retornou usuário.');
         }
@@ -102,7 +161,7 @@ class FirebaseAuthDatasource {
         idToken: googleAuth.idToken,
       );
       final userCredential = await _auth.signInWithCredential(oauthCredential);
-      final user = _mapUser(userCredential.user);
+      final user = await mapUserWithClaims(userCredential.user);
       if (user == null) {
         throw const AuthFailure('Falha ao autenticar conta Google.');
       }
@@ -189,6 +248,7 @@ class FirebaseAuthDatasource {
   }
 
   Future<void> signOut() async {
+    _claimsCache.clear();
     await _auth.signOut();
     if (!kIsWeb && PlatformInfo.supportsNativeGoogleSignIn) {
       try {
@@ -199,7 +259,11 @@ class FirebaseAuthDatasource {
     }
   }
 
-  AuthUser? _mapUser(User? user) {
+  AuthUser? _mapUser(
+    User? user, {
+    bool isApproved = false,
+    bool isAdmin = false,
+  }) {
     if (user == null) return null;
     final email = user.email ?? '';
     final fallbackName =
@@ -212,6 +276,8 @@ class FirebaseAuthDatasource {
           : fallbackName,
       photoUrl: user.photoURL,
       emailVerified: user.emailVerified,
+      isApproved: isApproved,
+      isAdmin: isAdmin,
       providerIds: user.providerData
           .map((info) => info.providerId)
           .toList(growable: false),
@@ -219,6 +285,21 @@ class FirebaseAuthDatasource {
   }
 
   AuthFailure _mapAuthException(FirebaseAuthException error) {
+    final rawMessage = error.message?.trim() ?? '';
+    if (rawMessage.contains('pré-aprovado')) {
+      return const AuthFailure(
+        'Este e-mail não está pré-aprovado para cadastro. Solicite autorização ao administrador.',
+        code: 'pre-approval-required',
+      );
+    }
+    if (rawMessage.contains('desativado pelo administrador') ||
+        rawMessage.contains('não está autorizado')) {
+      return const AuthFailure(
+        'Este e-mail não está autorizado ou teve o acesso desativado pelo administrador.',
+        code: 'access-denied',
+      );
+    }
+
     final message = switch (error.code) {
       'invalid-email' => 'O endereço de e-mail informado não é válido.',
       'user-disabled' => 'Esta conta foi desativada. Entre em contato com o suporte.',
@@ -232,6 +313,15 @@ class FirebaseAuthDatasource {
         'A senha é muito fraca. Utilize pelo menos 6 caracteres.',
       'operation-not-allowed' =>
         'Este método de login ainda não está habilitado no Firebase Console.',
+      'admin-restricted-operation' =>
+        'Novos cadastros estão restritos pelo administrador.',
+      'internal-error' => rawMessage.contains('Cloud Function') ||
+              rawMessage.contains('BLOCKING_FUNCTION') ||
+              rawMessage.contains('HTTP Error')
+          ? 'Acesso recusado pelo controle de pré-aprovação. Verifique se este e-mail está autorizado.'
+          : (rawMessage.isNotEmpty
+              ? rawMessage
+              : 'Erro interno na validação de acesso.'),
       'too-many-requests' =>
         'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.',
       'network-request-failed' =>
@@ -240,7 +330,9 @@ class FirebaseAuthDatasource {
         'Por segurança, confirme sua senha atual antes de concluir esta ação.',
       'popup-closed-by-user' =>
         'Janela de autenticação fechada antes de concluir o login.',
-      _ => error.message ?? 'Erro de autenticação (${error.code}).',
+      _ => rawMessage.isNotEmpty
+          ? rawMessage
+          : 'Erro de autenticação (${error.code}).',
     };
     return AuthFailure(message, code: error.code);
   }

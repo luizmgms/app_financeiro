@@ -232,6 +232,21 @@ class SettingsPage extends ConsumerWidget {
                         trailing: const Icon(Icons.chevron_right_rounded),
                         onTap: () => context.push(AppRoutes.notifications),
                       ),
+                      if (authUser?.isAdmin == true) ...[
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(
+                            Icons.admin_panel_settings_outlined,
+                            color: AppColors.primaryLight,
+                          ),
+                          title: const Text('Acessos pré-aprovados (Admin)'),
+                          subtitle: const Text(
+                            'Autorizar, bloquear ou remover e-mails com acesso ao app',
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => context.push(AppRoutes.allowedEmails),
+                        ),
+                      ],
                     ],
                   ),
                 ),

@@ -13,9 +13,15 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    match /users/{userId}/transactions/{transactionId}/{fileName} {
-      allow create, update: if request.auth != null
+    function isApprovedOwner(userId) {
+      return request.auth != null
           && request.auth.uid == userId
+          && request.auth.token.approved == true
+          && request.auth.token.email_verified == true;
+    }
+
+    match /users/{userId}/transactions/{transactionId}/{fileName} {
+      allow create, update: if isApprovedOwner(userId)
           && transactionId.size() > 0
           && transactionId.size() <= 128
           && !transactionId.matches('.*[.][.].*')
@@ -30,7 +36,7 @@ service firebase.storage {
     }
 
     match /users/{userId}/{allPaths=**} {
-      allow read, delete: if request.auth != null && request.auth.uid == userId;
+      allow read, delete: if isApprovedOwner(userId);
     }
 
     match /{allPaths=**} {
