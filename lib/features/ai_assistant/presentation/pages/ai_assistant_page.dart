@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/routes/app_routes.dart';
+import '../../../../core/services/shared_receipt_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/status_badge.dart';
+import '../../../../shared/providers/app_bootstrap_provider.dart';
 import '../../../accounts/application/providers/account_providers.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../credit_cards/application/providers/credit_card_providers.dart';
@@ -43,8 +45,25 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.read(aiAssistantControllerProvider.notifier).loadStatus();
+        _consumePendingSharedReceipt();
       }
     });
+  }
+
+  Future<void> _consumePendingSharedReceipt() async {
+    final pending = ref.read(pendingSharedReceiptProvider);
+    if (pending == null) return;
+    ref.read(pendingSharedReceiptProvider.notifier).state = null;
+
+    final controller = ref.read(aiAssistantControllerProvider.notifier);
+    if (pending.errorMessage != null) {
+      controller.reportInputError(pending.errorMessage!);
+      return;
+    }
+    if (pending.hasValidDocument) {
+      await controller.analyzeReceiptImage(pending.toPickedReceiptImage());
+      _scrollToBottom();
+    }
   }
 
   @override
@@ -147,6 +166,19 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
     _scrollToBottom();
   }
 
+  Future<void> _handleDocumentPick() async {
+    final caption = _inputController.text.trim();
+    if (caption.isNotEmpty) {
+      _inputController.clear();
+    }
+    await ref
+        .read(aiAssistantControllerProvider.notifier)
+        .pickDocumentAndAnalyze(
+          caption: caption.isEmpty ? null : caption,
+        );
+    _scrollToBottom();
+  }
+
   Future<void> _openEditDialog(
     AiMessage message, {
     String submitLabel = 'Aplicar edição',
@@ -158,6 +190,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
     final categories = ref.read(activeCategoriesProvider);
     final accounts = ref.read(activeAccountsProvider);
     final cards = ref.read(activeCreditCardsProvider);
+    final controller = ref.read(aiAssistantControllerProvider.notifier);
 
     final updated = await showAiSuggestionEditDialog(
       context,
@@ -166,10 +199,11 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
       accounts: accounts,
       cards: cards,
       submitLabel: submitLabel,
+      pendingAttachment: message.pendingAttachment,
+      onRemoveAttachment: () => controller.removePendingAttachment(message.id),
     );
 
     if (updated != null && mounted) {
-      final controller = ref.read(aiAssistantControllerProvider.notifier);
       controller.updateSuggestion(message.id, updated);
       if (saveAfterUpdate) {
         await controller.confirmAndSaveSuggestion(message.id);
@@ -279,6 +313,14 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
     final mediaService = ref.watch(mediaInputServiceProvider);
     final theme = Theme.of(context);
 
+    ref.listen<SharedReceiptPayload?>(
+      pendingSharedReceiptProvider,
+      (_, next) {
+        if (next != null) {
+          _consumePendingSharedReceipt();
+        }
+      },
+    );
     ref.listen<AiAssistantState>(aiAssistantControllerProvider, (prev, next) {
       if (next.messages.length != prev?.messages.length) {
         _scrollToBottom();
@@ -424,6 +466,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
                           },
                           onCaptureReceipt: () =>
                               _handleReceiptPick(fromCamera: false),
+                          onPickDocument: _handleDocumentPick,
                         ),
                       ),
                     ),
@@ -454,6 +497,9 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
                             onUpdateSuggestion: (updated) => ref
                                 .read(aiAssistantControllerProvider.notifier)
                                 .updateSuggestion(message.id, updated),
+                            onRemoveAttachment: () => ref
+                                .read(aiAssistantControllerProvider.notifier)
+                                .removePendingAttachment(message.id),
                           ),
                         ),
                       );
@@ -498,7 +544,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
           SafeArea(
             top: false,
             child: Container(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+              padding: const EdgeInsets.fromLTRB(6, 8, 8, 12),
               decoration: BoxDecoration(
                 color: theme.colorScheme.surface,
                 border: Border(
@@ -518,6 +564,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
                             _handleReceiptPick(fromCamera: true),
                         onPickGallery: () =>
                             _handleReceiptPick(fromCamera: false),
+                        onPickDocument: _handleDocumentPick,
                       ),
                       Expanded(
                         child: TextField(
@@ -531,7 +578,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
                           },
                           decoration: const InputDecoration(
                             hintText:
-                                'Digite, fale ou anexe uma nota fiscal...',
+                                'Digite, fale ou anexe foto/PDF...',
                             isDense: true,
                           ),
                         ),
@@ -569,6 +616,7 @@ class _WelcomePlaceholder extends StatelessWidget {
     required this.enabled,
     required this.onSelectPrompt,
     required this.onCaptureReceipt,
+    required this.onPickDocument,
   });
 
   final int categoriesCount;
@@ -578,6 +626,7 @@ class _WelcomePlaceholder extends StatelessWidget {
   final bool enabled;
   final ValueChanged<String> onSelectPrompt;
   final VoidCallback onCaptureReceipt;
+  final VoidCallback onPickDocument;
 
   @override
   Widget build(BuildContext context) {
@@ -593,14 +642,14 @@ class _WelcomePlaceholder extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Registre por texto, voz ou foto com revisão obrigatória',
+                  'Registre por texto, voz, foto ou PDF com revisão obrigatória',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Envie frases naturais, dite pelo microfone ou fotografe cupons fiscais e comprovantes. '
+                  'Envie frases naturais, dite pelo microfone ou envie fotos e PDFs de comprovantes. '
                   'Você também pode perguntar sobre seus gastos, faturas, orçamentos e parcelas.',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
@@ -655,6 +704,15 @@ class _WelcomePlaceholder extends StatelessWidget {
                       ),
                       label: const Text('Analisar nota/comprovante'),
                       onPressed: enabled ? onCaptureReceipt : null,
+                    ),
+                    ActionChip(
+                      avatar: const Icon(
+                        Icons.picture_as_pdf_outlined,
+                        size: 16,
+                        color: AppColors.primaryLight,
+                      ),
+                      label: const Text('Enviar comprovante PDF'),
+                      onPressed: enabled ? onPickDocument : null,
                     ),
                   ],
                 ),

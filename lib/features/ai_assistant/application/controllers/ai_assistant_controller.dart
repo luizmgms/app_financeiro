@@ -1,7 +1,9 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/utils/date_formatter.dart';
 import '../../../accounts/application/controllers/account_controller.dart';
 import '../../../accounts/application/providers/account_providers.dart';
@@ -128,6 +130,10 @@ class AiAssistantController extends Notifier<AiAssistantState> {
 
   void clearBanners() {
     state = state.copyWith(clearError: true, clearSuccess: true);
+  }
+
+  void reportInputError(String message) {
+    state = state.copyWith(errorMessage: message);
   }
 
   void clearConversation() {
@@ -322,18 +328,64 @@ class AiAssistantController extends Notifier<AiAssistantState> {
     }
   }
 
+  Future<void> pickDocumentAndAnalyze({String? caption}) async {
+    if (state.isProcessing) return;
+    if (!state.aiAssistantEnabled) {
+      state = state.copyWith(
+        errorMessage:
+            'O Assistente Financeiro IA está desativado nas configurações de privacidade.',
+      );
+      return;
+    }
+
+    try {
+      final picked = await ref.read(mediaInputServiceProvider).pickDocument();
+      if (picked == null) return;
+      await analyzeReceiptImage(picked, caption: caption);
+    } on Failure catch (failure) {
+      state = state.copyWith(errorMessage: failure.message);
+    } catch (error) {
+      state = state.copyWith(
+        errorMessage: formatUnexpectedFailureMessage(
+          error,
+          fallbackMessage: 'Não foi possível selecionar o documento.',
+        ),
+      );
+    }
+  }
+
   Future<void> analyzeReceiptImage(
     PickedReceiptImage image, {
     String? caption,
   }) async {
     if (state.isProcessing) return;
 
+    if (ref.read(userProfileProvider).isLoading) {
+      try {
+        await ref
+            .read(userProfileProvider.future)
+            .timeout(const Duration(seconds: 2));
+      } catch (_) {
+        // Prossegue com estado atual se o perfil ainda estiver sincronizando.
+      }
+    }
+
+    if (!state.aiAssistantEnabled) {
+      state = state.copyWith(
+        errorMessage:
+            'O Assistente Financeiro IA está desativado nas configurações de privacidade.',
+      );
+      return;
+    }
+
+    final defaultPrompt = image.isPdf
+        ? 'Analisar PDF: ${image.fileName}'
+        : 'Analisar documento: ${image.fileName}';
     final userMsg = AiMessage(
       id: 'u_img_${DateTime.now().microsecondsSinceEpoch}',
       role: AiMessageRole.user,
-      content: (caption ?? '').trim().isNotEmpty
-          ? caption!.trim()
-          : 'Analisar documento: ${image.fileName}',
+      content:
+          (caption ?? '').trim().isNotEmpty ? caption!.trim() : defaultPrompt,
       createdAt: DateTime.now(),
       attachmentLabel: image.fileName,
     );
@@ -361,7 +413,22 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             availableCards: cards.map((c) => c.name).toList(growable: false),
           );
 
-      final enriched = _enrichAssistantMessage(result.message);
+      var enriched = _enrichAssistantMessage(result.message);
+      if (enriched.suggestion != null) {
+        final normalizedName =
+            FirebaseAttachmentStorageService.normalizeAttachmentName(
+          image.fileName,
+        );
+        enriched = enriched.copyWith(
+          pendingAttachment: PickedAttachment(
+            id: const Uuid().v4(),
+            name: normalizedName,
+            bytes: image.bytes,
+            contentType: image.mimeType,
+          ),
+        );
+      }
+
       state = state.copyWith(
         messages: [...state.messages, enriched],
         isProcessing: false,
@@ -374,10 +441,23 @@ class AiAssistantController extends Notifier<AiAssistantState> {
       _appendErrorMessage(
         formatUnexpectedFailureMessage(
           error,
-          fallbackMessage: 'Não foi possível analisar a imagem.',
+          fallbackMessage: 'Não foi possível analisar o documento.',
         ),
       );
     }
+  }
+
+  void removePendingAttachment(String messageId) {
+    state = state.copyWith(
+      messages: state.messages
+          .map(
+            (m) => m.id == messageId
+                ? m.copyWith(clearPendingAttachment: true)
+                : m,
+          )
+          .toList(growable: false),
+      clearError: true,
+    );
   }
 
   /// Atualiza a proposta de uma mensagem após edição explícita do usuário.
@@ -416,7 +496,10 @@ class AiAssistantController extends Notifier<AiAssistantState> {
     final updated = state.messages
         .map(
           (m) => m.id == messageId && m.resolution == AiSuggestionResolution.pending
-              ? m.copyWith(resolution: AiSuggestionResolution.canceled)
+              ? m.copyWith(
+                  resolution: AiSuggestionResolution.canceled,
+                  clearPendingAttachment: true,
+                )
               : m,
         )
         .toList(growable: false);
@@ -495,6 +578,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
         final ok = await _executeSingleConfirmedSave(
           userId: user.uid,
           item: item,
+          pendingAttachment: targetMsg.pendingAttachment,
           categories: categories,
           accounts: accounts,
           cards: cards,
@@ -555,6 +639,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
   Future<bool> _executeSingleConfirmedSave({
     required String userId,
     required AiTransactionSuggestion item,
+    required PickedAttachment? pendingAttachment,
     required List<CategoryEntity> categories,
     required List<AccountEntity> accounts,
     required List<CreditCardEntity> cards,
@@ -747,6 +832,17 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             ? TransactionStatus.received
             : TransactionStatus.paid);
 
+    final attachmentsForTx = pendingAttachment != null
+        ? <PickedAttachment>[
+            PickedAttachment(
+              id: const Uuid().v4(),
+              name: pendingAttachment.name,
+              bytes: pendingAttachment.bytes,
+              contentType: pendingAttachment.contentType,
+            ),
+          ]
+        : const <PickedAttachment>[];
+
     final ok =
         await ref.read(transactionControllerProvider.notifier).saveTransaction(
               kind: txKind,
@@ -759,6 +855,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
               paymentDate: item.settled ? effectiveDate : null,
               status: txStatus,
               notes: _composeNotes(item),
+              newAttachments: attachmentsForTx,
             );
     if (!ok) {
       state = state.copyWith(

@@ -19,6 +19,7 @@ class ChatMessageBubble extends StatelessWidget {
     required this.onEditSuggestion,
     required this.onCancelSuggestion,
     required this.onUpdateSuggestion,
+    this.onRemoveAttachment,
   });
 
   final AiMessage message;
@@ -29,6 +30,7 @@ class ChatMessageBubble extends StatelessWidget {
   final VoidCallback onEditSuggestion;
   final VoidCallback onCancelSuggestion;
   final ValueChanged<AiTransactionSuggestion> onUpdateSuggestion;
+  final VoidCallback? onRemoveAttachment;
 
   @override
   Widget build(BuildContext context) {
@@ -117,7 +119,12 @@ class ChatMessageBubble extends StatelessWidget {
                       child: Chip(
                         visualDensity: VisualDensity.compact,
                         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        avatar: const Icon(Icons.image_outlined, size: 14),
+                        avatar: Icon(
+                          message.attachmentLabel!.toLowerCase().endsWith('.pdf')
+                              ? Icons.picture_as_pdf_outlined
+                              : Icons.image_outlined,
+                          size: 14,
+                        ),
                         label: Text(
                           message.attachmentLabel!,
                           overflow: TextOverflow.ellipsis,
@@ -168,10 +175,12 @@ class ChatMessageBubble extends StatelessWidget {
                   isSaving: isSavingSuggestion,
                   accounts: accounts,
                   cards: cards,
+                  pendingAttachment: message.pendingAttachment,
                   onConfirm: onConfirmSuggestion,
                   onEdit: onEditSuggestion,
                   onCancel: onCancelSuggestion,
                   onSelectSuggestion: onUpdateSuggestion,
+                  onRemoveAttachment: onRemoveAttachment,
                 ),
             ],
           ),

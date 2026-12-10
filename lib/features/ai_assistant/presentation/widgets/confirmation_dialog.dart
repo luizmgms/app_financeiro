@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../shared/widgets/date_time_picker_row.dart';
 import '../../../accounts/domain/entities/account_entity.dart';
@@ -17,6 +18,8 @@ Future<AiTransactionSuggestion?> showAiSuggestionEditDialog(
   required List<AccountEntity> accounts,
   required List<CreditCardEntity> cards,
   String submitLabel = 'Aplicar edição',
+  PickedAttachment? pendingAttachment,
+  VoidCallback? onRemoveAttachment,
 }) {
   return showDialog<AiTransactionSuggestion>(
     context: context,
@@ -26,6 +29,8 @@ Future<AiTransactionSuggestion?> showAiSuggestionEditDialog(
       accounts: accounts,
       cards: cards,
       submitLabel: submitLabel,
+      pendingAttachment: pendingAttachment,
+      onRemoveAttachment: onRemoveAttachment,
     ),
   );
 }
@@ -37,6 +42,8 @@ class _AiSuggestionEditDialog extends StatefulWidget {
     required this.accounts,
     required this.cards,
     required this.submitLabel,
+    this.pendingAttachment,
+    this.onRemoveAttachment,
   });
 
   final AiTransactionSuggestion initial;
@@ -44,6 +51,8 @@ class _AiSuggestionEditDialog extends StatefulWidget {
   final List<AccountEntity> accounts;
   final List<CreditCardEntity> cards;
   final String submitLabel;
+  final PickedAttachment? pendingAttachment;
+  final VoidCallback? onRemoveAttachment;
 
   @override
   State<_AiSuggestionEditDialog> createState() =>
@@ -63,6 +72,7 @@ class _AiSuggestionEditDialogState extends State<_AiSuggestionEditDialog> {
   late String _frequency;
   late bool _settled;
   late bool _createNewCategory;
+  late bool _keepAttachment;
   String? _categoryId;
   String? _accountId;
   String? _destinationAccountId;
@@ -89,6 +99,7 @@ class _AiSuggestionEditDialogState extends State<_AiSuggestionEditDialog> {
     _installments = s.installments.clamp(1, 48);
     _frequency = s.frequency ?? 'monthly';
     _settled = s.settled;
+    _keepAttachment = widget.pendingAttachment != null;
     _descriptionCtrl = TextEditingController(text: s.description);
     _amountCtrl = TextEditingController(
       text: s.amountCents > 0
@@ -444,6 +455,44 @@ class _AiSuggestionEditDialogState extends State<_AiSuggestionEditDialog> {
                       labelText: 'Observações (opcional)',
                     ),
                   ),
+                  if (widget.pendingAttachment != null &&
+                      (_transactionType == 'expense' ||
+                          _transactionType == 'income')) ...[
+                    const SizedBox(height: 10),
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        widget.pendingAttachment!.isImage
+                            ? Icons.image_outlined
+                            : Icons.picture_as_pdf_outlined,
+                      ),
+                      title: Text(
+                        widget.pendingAttachment!.name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        _keepAttachment
+                            ? 'Será anexado automaticamente ao salvar'
+                            : 'Comprovante removido deste lançamento',
+                      ),
+                      trailing: _keepAttachment
+                          ? TextButton.icon(
+                              onPressed: () =>
+                                  setState(() => _keepAttachment = false),
+                              icon: const Icon(
+                                Icons.delete_outline_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Remover'),
+                            )
+                          : TextButton(
+                              onPressed: () =>
+                                  setState(() => _keepAttachment = true),
+                              child: const Text('Desfazer'),
+                            ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -514,6 +563,10 @@ class _AiSuggestionEditDialogState extends State<_AiSuggestionEditDialog> {
       notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
       missingInformation: const [],
     );
+
+    if (widget.pendingAttachment != null && !_keepAttachment) {
+      widget.onRemoveAttachment?.call();
+    }
 
     Navigator.of(context).pop(updated);
   }

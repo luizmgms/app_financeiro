@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:finance_control/core/services/attachment_storage_service.dart';
 import 'package:finance_control/core/services/firebase_bootstrap_service.dart';
+import 'package:finance_control/core/services/shared_receipt_service.dart';
 import 'package:finance_control/core/theme/app_theme.dart';
 import 'package:finance_control/features/accounts/application/providers/account_providers.dart';
 import 'package:finance_control/features/accounts/domain/entities/account_entity.dart';
@@ -346,6 +347,18 @@ class _FakeTransactionRepo implements TransactionRepository {
   }) async {
     final saved = transaction.copyWith(
       id: 'tx_${store.createdTransactions.length + 1}',
+      attachments: [
+        ...transaction.attachments,
+        for (final picked in newAttachments)
+          TransactionAttachment(
+            id: picked.id,
+            name: picked.name,
+            url: 'https://storage.test/${picked.name}',
+            storagePath: 'users/$userId/transactions/tx/${picked.name}',
+            contentType: picked.contentType,
+            sizeBytes: picked.sizeBytes,
+          ),
+      ],
     );
     store.createdTransactions.add(saved);
     store.txCtrl.add(List.unmodifiable(store.createdTransactions));
@@ -598,6 +611,7 @@ class _FakeVoiceInputService implements VoiceInputService {
 
 class _FakeMediaInputService implements MediaInputService {
   PickedReceiptImage? nextImage;
+  PickedReceiptImage? nextDocument;
 
   @override
   bool get supportsCameraCapture => true;
@@ -607,6 +621,9 @@ class _FakeMediaInputService implements MediaInputService {
 
   @override
   Future<PickedReceiptImage?> pickFromGallery() async => nextImage;
+
+  @override
+  Future<PickedReceiptImage?> pickDocument() async => nextDocument ?? nextImage;
 }
 
 ProviderContainer _createAiContainer({
@@ -1283,6 +1300,203 @@ void main() {
       expect(store.createdTransactions.length, 1);
       expect(store.createdTransactions.first.amountCents, 4500);
       expect(store.createdTransactions.first.accountId, 'acc_chk');
+      expect(tester.takeException(), isNull);
+    });
+
+    test(
+        'PDF document analysis auto-attaches receipt and allows removing attachment before saving',
+        () async {
+      final store = _AiTestStore();
+      final media = _FakeMediaInputService()
+        ..nextDocument = PickedReceiptImage(
+          bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46, 0x2D]),
+          mimeType: 'application/pdf',
+          fileName: 'comprovante_pix.pdf',
+        );
+
+      final aiRepo = _FakeAiRepository()
+        ..onAnalyzeImage = (bytes, mime) => AiChatResult(
+              quota: const AiQuotaStatus(
+                dailyLimit: 60,
+                dailyUsed: 1,
+                remainingToday: 59,
+              ),
+              message: AiMessage(
+                id: 'ai_pdf_${DateTime.now().microsecondsSinceEpoch}',
+                role: AiMessageRole.assistant,
+                content: 'Comprovante PIX PDF analisado.',
+                createdAt: DateTime(2026, 12, 10),
+                suggestion: AiTransactionSuggestion(
+                  success: true,
+                  transactionType: 'expense',
+                  description: 'PIX enviado',
+                  amountCents: 25000,
+                  currency: 'BRL',
+                  date: DateTime(2026, 12, 10),
+                  categorySuggestion: 'Alimentação',
+                  accountName: 'Conta Corrente',
+                ),
+              ),
+            );
+
+      final container = _createAiContainer(
+        store: store,
+        aiRepo: aiRepo,
+        mediaService: media,
+      );
+      addTearDown(() {
+        container.dispose();
+        store.dispose();
+      });
+
+      container.listen(aiAssistantControllerProvider, (_, __) {});
+      await container.read(userProfileProvider.future);
+      await container.read(categoriesStreamProvider.future);
+      await container.read(accountsStreamProvider.future);
+      await container.read(creditCardsStreamProvider.future);
+
+      final controller = container.read(aiAssistantControllerProvider.notifier);
+
+      // 1. Mantém anexo automático do PDF ao salvar
+      await controller.pickDocumentAndAnalyze();
+      final pdfMsg1 = container.read(aiAssistantControllerProvider).messages.last;
+      expect(pdfMsg1.pendingAttachment, isNotNull);
+      expect(pdfMsg1.pendingAttachment!.name, 'comprovante_pix.pdf');
+      expect(pdfMsg1.pendingAttachment!.contentType, 'application/pdf');
+
+      final ok1 = await controller.confirmAndSaveSuggestion(pdfMsg1.id);
+      expect(ok1, isTrue);
+      expect(store.createdTransactions.length, 1);
+      expect(store.createdTransactions.first.attachments.length, 1);
+      expect(
+        store.createdTransactions.first.attachments.first.name,
+        'comprovante_pix.pdf',
+      );
+      expect(
+        store.createdTransactions.first.attachments.first.contentType,
+        'application/pdf',
+      );
+
+      // 2. Remove o anexo antes de salvar -> salva sem anexos
+      await controller.pickDocumentAndAnalyze();
+      final pdfMsg2 = container.read(aiAssistantControllerProvider).messages.last;
+      expect(pdfMsg2.pendingAttachment, isNotNull);
+      controller.removePendingAttachment(pdfMsg2.id);
+
+      final updatedMsg2 = container
+          .read(aiAssistantControllerProvider)
+          .messages
+          .firstWhere((m) => m.id == pdfMsg2.id);
+      expect(updatedMsg2.pendingAttachment, isNull);
+
+      final ok2 = await controller.confirmAndSaveSuggestion(pdfMsg2.id);
+      expect(ok2, isTrue);
+      expect(store.createdTransactions.length, 2);
+      expect(store.createdTransactions.last.attachments, isEmpty);
+    });
+
+    test('SharedReceiptPayload parses valid PDF/image and error payloads cleanly', () {
+      final valid = SharedReceiptPayload.fromMap({
+        'bytes': Uint8List.fromList([0x25, 0x50, 0x44, 0x46]),
+        'mimeType': 'application/pdf',
+        'fileName': 'pix_banco.pdf',
+      });
+      expect(valid.hasValidDocument, isTrue);
+      final picked = valid.toPickedReceiptImage();
+      expect(picked.isPdf, isTrue);
+      expect(picked.fileName, 'pix_banco.pdf');
+
+      final errored = SharedReceiptPayload.fromMap(const {
+        'error': 'O PDF compartilhado excede 4,5 MB.',
+      });
+      expect(errored.hasValidDocument, isFalse);
+      expect(errored.errorMessage, 'O PDF compartilhado excede 4,5 MB.');
+    });
+
+    testWidgets(
+        'AiAssistantPage processes pendingSharedReceiptProvider, renders PDF attachment banner, and allows removing before save',
+        (tester) async {
+      final store = _AiTestStore();
+      final media = _FakeMediaInputService();
+      final aiRepo = _FakeAiRepository()
+        ..onAnalyzeImage = (bytes, mime) => AiChatResult(
+              quota: const AiQuotaStatus(
+                dailyLimit: 60,
+                dailyUsed: 1,
+                remainingToday: 59,
+              ),
+              message: AiMessage(
+                id: 'shared_pdf_msg',
+                role: AiMessageRole.assistant,
+                content: 'Li seu comprovante bancário em PDF.',
+                createdAt: DateTime(2026, 12, 10),
+                suggestion: AiTransactionSuggestion(
+                  success: true,
+                  transactionType: 'expense',
+                  description: 'Transferência PIX Banco',
+                  amountCents: 9900,
+                  currency: 'BRL',
+                  date: DateTime(2026, 12, 10),
+                  categorySuggestion: 'Alimentação',
+                  accountName: 'Conta Corrente',
+                ),
+              ),
+            );
+
+      final container = _createAiContainer(
+        store: store,
+        aiRepo: aiRepo,
+        mediaService: media,
+      );
+      container.read(pendingSharedReceiptProvider.notifier).state =
+          SharedReceiptPayload(
+        bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46]),
+        mimeType: 'application/pdf',
+        fileName: 'comprovante_banco.pdf',
+      );
+      await container.read(userProfileProvider.future);
+      await container.read(categoriesStreamProvider.future);
+      await container.read(accountsStreamProvider.future);
+      await container.read(creditCardsStreamProvider.future);
+
+      addTearDown(() async {
+        await tester.binding.setSurfaceSize(null);
+        container.dispose();
+        store.dispose();
+      });
+
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AiAssistantPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(container.read(pendingSharedReceiptProvider), isNull);
+      expect(find.text('Transferência PIX Banco'), findsOneWidget);
+      expect(find.text('comprovante_banco.pdf'), findsWidgets);
+      expect(find.textContaining('Será anexado ao salvar'), findsOneWidget);
+
+      // Remove o comprovante diretamente no cartão antes de confirmar
+      await tester.ensureVisible(
+        find.byTooltip('Remover comprovante do lançamento'),
+      );
+      await tester.tap(find.byTooltip('Remover comprovante do lançamento'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Será anexado ao salvar'), findsNothing);
+
+      await tester.ensureVisible(find.text('Confirmar e salvar'));
+      await tester.tap(find.text('Confirmar e salvar'));
+      await tester.pumpAndSettle();
+
+      expect(store.createdTransactions.length, 1);
+      expect(store.createdTransactions.first.attachments, isEmpty);
       expect(tester.takeException(), isNull);
     });
   });

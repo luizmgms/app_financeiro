@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/services/firebase_bootstrap_service.dart';
 import '../../core/services/local_storage_service.dart';
+import '../../core/services/shared_receipt_service.dart';
 
 /// Resultado imutável da inicialização do aplicativo.
 class AppBootstrapState {
@@ -21,6 +22,15 @@ final firebaseBootstrapServiceProvider =
     Provider<FirebaseBootstrapService>((ref) {
   return FirebaseBootstrapService();
 });
+
+final sharedReceiptServiceProvider = Provider<SharedReceiptService>((ref) {
+  final service = SharedReceiptService();
+  ref.onDispose(service.dispose);
+  return service;
+});
+
+final pendingSharedReceiptProvider =
+    StateProvider<SharedReceiptPayload?>((ref) => null);
 
 final appBootstrapStateProvider = Provider<AppBootstrapState>((ref) {
   return const AppBootstrapState(

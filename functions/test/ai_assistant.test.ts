@@ -596,3 +596,81 @@ test("handleAiAssistantRequest bloqueia usuário sem auth, IA desativada, rate l
     /Limite diário/i,
   );
 });
+
+test("handleAiAssistantRequest aceita comprovante PDF via inlineData e rejeita MIME inválido", async () => {
+  const { db } = createMockFirestore({
+    "users/u_pdf/profile/main": {
+      monthStartDay: 1,
+      aiAssistantEnabled: true,
+      aiShareFinancialContext: true,
+    },
+    "users/u_pdf/categories/c1": { name: "Transferência", type: "expense", isActive: true },
+    "users/u_pdf/accounts/a1": {
+      name: "Conta Principal",
+      institution: "Itaú",
+      type: "checking",
+      currentBalanceCents: 300000,
+      isActive: true,
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      handleAiAssistantRequest({
+        db: db as never,
+        uid: "u_pdf",
+        requestData: {
+          mode: "receipt_image",
+          mimeType: "text/html",
+          imageBase64: Buffer.from("<html></html>").toString("base64"),
+        },
+      }),
+    /JPG, PNG, WEBP ou PDF/i,
+  );
+
+  let capturedMime = "";
+  const pdfGateway: AiModelGateway = {
+    async generateContent(turn: AiGatewayTurnParams): Promise<GenerateContentResponse> {
+      const parts = turn.contents[0]?.parts ?? [];
+      const inlinePart = parts.find((p) => "inlineData" in p);
+      capturedMime = inlinePart?.inlineData?.mimeType ?? "";
+      return {
+        text: JSON.stringify({
+          intent: "transaction_proposal",
+          reply: "Identifiquei um comprovante PIX em PDF de R$ 150,00.",
+          suggestion: {
+            success: true,
+            transaction_type: "expense",
+            description: "PIX enviado - Maria",
+            amount_cents: 15000,
+            currency: "BRL",
+            date: "2026-12-10",
+            category_suggestion: "Transferência",
+            account_name: "Conta Principal",
+            confidence: 0.96,
+            requires_confirmation: true,
+          },
+        }),
+        usageMetadata: { totalTokenCount: 120 },
+      } as unknown as GenerateContentResponse;
+    },
+  };
+
+  const result = await handleAiAssistantRequest({
+    db: db as never,
+    uid: "u_pdf",
+    requestData: {
+      mode: "receipt_image",
+      mimeType: "application/pdf",
+      imageBase64: Buffer.from("%PDF-1.4 fake").toString("base64"),
+    },
+    gateway: pdfGateway,
+    referenceDate: new Date("2026-12-10T15:00:00Z"),
+  });
+
+  assert.equal(capturedMime, "application/pdf");
+  assert.equal(result.intent, "transaction_proposal");
+  const suggestion = result.suggestion as { amount_cents: number; account_id: string };
+  assert.equal(suggestion.amount_cents, 15000);
+  assert.equal(suggestion.account_id, "a1");
+});

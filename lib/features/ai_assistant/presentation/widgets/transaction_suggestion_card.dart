@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/utils/date_formatter.dart';
@@ -22,6 +23,8 @@ class TransactionSuggestionCard extends StatelessWidget {
     required this.onEdit,
     required this.onCancel,
     required this.onSelectSuggestion,
+    this.pendingAttachment,
+    this.onRemoveAttachment,
   });
 
   final AiTransactionSuggestion suggestion;
@@ -33,6 +36,8 @@ class TransactionSuggestionCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onCancel;
   final ValueChanged<AiTransactionSuggestion> onSelectSuggestion;
+  final PickedAttachment? pendingAttachment;
+  final VoidCallback? onRemoveAttachment;
 
   @override
   Widget build(BuildContext context) {
@@ -304,6 +309,18 @@ class TransactionSuggestionCard extends StatelessWidget {
               lines: [suggestion.potentialDuplicateWarning!],
             ),
           ],
+          if (pendingAttachment != null &&
+              resolution != AiSuggestionResolution.canceled) ...[
+            const SizedBox(height: 10),
+            _AttachmentPreviewBanner(
+              attachment: pendingAttachment!,
+              supportsAutoAttach: suggestion.transactionType == 'expense' ||
+                  suggestion.transactionType == 'income',
+              isConfirmed: resolution == AiSuggestionResolution.confirmed,
+              canRemove: isPending && !isSaving && onRemoveAttachment != null,
+              onRemove: onRemoveAttachment,
+            ),
+          ],
           if (isPending) ...[
             const SizedBox(height: 12),
             Wrap(
@@ -400,6 +417,98 @@ class _InfoLine extends StatelessWidget {
               ),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AttachmentPreviewBanner extends StatelessWidget {
+  const _AttachmentPreviewBanner({
+    required this.attachment,
+    required this.supportsAutoAttach,
+    required this.isConfirmed,
+    required this.canRemove,
+    this.onRemove,
+  });
+
+  final PickedAttachment attachment;
+  final bool supportsAutoAttach;
+  final bool isConfirmed;
+  final bool canRemove;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final kb = (attachment.sizeBytes / 1024).toStringAsFixed(1);
+    final statusText = isConfirmed
+        ? (supportsAutoAttach
+            ? 'Comprovante anexado ao lançamento ($kb KB)'
+            : 'Comprovante utilizado apenas na análise ($kb KB)')
+        : (supportsAutoAttach
+            ? 'Será anexado ao salvar ($kb KB)'
+            : 'Anexo automático disponível para Despesa/Receita ($kb KB)');
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.primaryLight.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: AppColors.primaryLight.withOpacity(0.30),
+        ),
+      ),
+      child: Row(
+        children: [
+          if (attachment.isImage)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.memory(
+                attachment.bytes,
+                width: 34,
+                height: 34,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const Icon(
+                  Icons.image_outlined,
+                  color: AppColors.primaryLight,
+                ),
+              ),
+            )
+          else
+            const Icon(
+              Icons.picture_as_pdf_outlined,
+              color: AppColors.primaryLight,
+            ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  attachment.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  statusText,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (canRemove)
+            IconButton(
+              tooltip: 'Remover comprovante do lançamento',
+              visualDensity: VisualDensity.compact,
+              onPressed: onRemove,
+              icon: const Icon(Icons.close_rounded, size: 18),
+            ),
         ],
       ),
     );

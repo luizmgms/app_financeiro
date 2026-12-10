@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import 'ai_transaction_suggestion.dart';
 
 enum AiMessageRole { user, assistant, system }
@@ -23,6 +24,7 @@ class AiMessage extends Equatable {
     this.suggestion,
     this.resolution = AiSuggestionResolution.pending,
     this.attachmentLabel,
+    this.pendingAttachment,
     this.isError = false,
   });
 
@@ -36,6 +38,7 @@ class AiMessage extends Equatable {
   final AiTransactionSuggestion? suggestion;
   final AiSuggestionResolution resolution;
   final String? attachmentLabel;
+  final PickedAttachment? pendingAttachment;
   final bool isError;
 
   AiMessage copyWith({
@@ -44,6 +47,8 @@ class AiMessage extends Equatable {
     bool clearSuggestion = false,
     AiSuggestionResolution? resolution,
     List<String>? toolsUsed,
+    PickedAttachment? pendingAttachment,
+    bool clearPendingAttachment = false,
     bool? isError,
   }) {
     return AiMessage(
@@ -57,6 +62,9 @@ class AiMessage extends Equatable {
       suggestion: clearSuggestion ? null : (suggestion ?? this.suggestion),
       resolution: resolution ?? this.resolution,
       attachmentLabel: attachmentLabel,
+      pendingAttachment: clearPendingAttachment
+          ? null
+          : (pendingAttachment ?? this.pendingAttachment),
       isError: isError ?? this.isError,
     );
   }
@@ -73,6 +81,7 @@ class AiMessage extends Equatable {
         suggestion,
         resolution,
         attachmentLabel,
+        pendingAttachment,
         isError,
       ];
 }

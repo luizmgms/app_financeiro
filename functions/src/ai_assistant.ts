@@ -38,6 +38,7 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/jpg",
   "image/png",
   "image/webp",
+  "application/pdf",
 ]);
 
 export type AiIntentType =
@@ -757,7 +758,7 @@ function buildSystemInstruction(params: {
     : "O usuário desativou o compartilhamento de dados financeiros históricos nas configurações de privacidade. Não invente dados e oriente o usuário a habilitar essa opção em Configurações caso faça perguntas analíticas.";
 
   const modeHint = isReceiptMode
-    ? "Você está analisando uma imagem de documento financeiro (nota fiscal, cupom, comprovante PIX/cartão ou recibo). Se a imagem estiver borrada, cortada ou ilegível, defina intent='clarification_needed', success=false, amount_cents=0 e descreva em missing_information o que não pôde ser lido. Quando houver múltiplos itens legíveis, preencha extracted_items além do valor total."
+    ? "Você está analisando um documento financeiro (imagem ou PDF: nota fiscal, cupom, comprovante PIX/transferência/cartão ou boleto). Se o documento estiver borrado, cortado, protegido ou ilegível, defina intent='clarification_needed', success=false, amount_cents=0 e descreva em missing_information o que não pôde ser lido. Quando houver múltiplos itens legíveis, preencha extracted_items além do valor total."
     : "Identifique se o usuário deseja registrar uma movimentação (despesa, receita, compra no cartão, estorno no cartão, transferência, pagamento de fatura, recorrência) OU fazer uma pergunta/análise financeira.";
 
   return [
@@ -1019,19 +1020,19 @@ export async function handleAiAssistantRequest(params: {
     if (!imageBase64) {
       throw new HttpsError(
         "invalid-argument",
-        "Nenhuma imagem enviada para análise.",
+        "Nenhum comprovante ou imagem enviado para análise.",
       );
     }
     if (imageBase64.length > AI_RATE_LIMITS.maxImageBase64Chars) {
       throw new HttpsError(
         "invalid-argument",
-        "Imagem muito grande. Envie uma imagem de até 4,5 MB.",
+        "Arquivo muito grande. Envie uma imagem ou PDF de até 4,5 MB.",
       );
     }
     if (!ALLOWED_IMAGE_MIME_TYPES.has(imageMimeType)) {
       throw new HttpsError(
         "invalid-argument",
-        "Formato de imagem não suportado. Utilize JPG, PNG ou WEBP.",
+        "Formato não suportado. Utilize JPG, PNG, WEBP ou PDF.",
       );
     }
   }
@@ -1060,7 +1061,7 @@ export async function handleAiAssistantRequest(params: {
   if (mode === "receipt_image") {
     const caption =
       promptText ||
-      "Analise esta imagem de comprovante/nota fiscal, extraia os dados financeiros e respeite as regras de não invenção.";
+      "Analise este documento financeiro (imagem ou PDF de comprovante/nota fiscal), extraia os dados financeiros e respeite as regras de não invenção.";
     contents.push({
       role: "user",
       parts: [

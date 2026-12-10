@@ -1,8 +1,9 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../../core/errors/failures.dart';
 
-/// Imagem capturada pela câmera ou selecionada da galeria pronta para envio multimodal.
+/// Imagem ou PDF de comprovante pronto para envio multimodal ao Assistente IA.
 class PickedReceiptImage {
   const PickedReceiptImage({
     required this.bytes,
@@ -15,6 +16,8 @@ class PickedReceiptImage {
   final String fileName;
 
   int get sizeBytes => bytes.lengthInBytes;
+
+  bool get isPdf => mimeType.toLowerCase() == 'application/pdf';
 }
 
 abstract interface class MediaInputService {
@@ -23,6 +26,8 @@ abstract interface class MediaInputService {
   Future<PickedReceiptImage?> captureFromCamera();
 
   Future<PickedReceiptImage?> pickFromGallery();
+
+  Future<PickedReceiptImage?> pickDocument();
 }
 
 class ImagePickerMediaInputService implements MediaInputService {
@@ -30,6 +35,14 @@ class ImagePickerMediaInputService implements MediaInputService {
       : _picker = picker ?? ImagePicker();
 
   static const int maxReceiptBytes = 4500 * 1024;
+  static const List<String> allowedDocumentExtensions = <String>[
+    'pdf',
+    'jpg',
+    'jpeg',
+    'png',
+    'webp',
+  ];
+
   final ImagePicker _picker;
 
   @override
@@ -43,6 +56,46 @@ class ImagePickerMediaInputService implements MediaInputService {
 
   @override
   Future<PickedReceiptImage?> pickFromGallery() => _pick(ImageSource.gallery);
+
+  @override
+  Future<PickedReceiptImage?> pickDocument() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: allowedDocumentExtensions,
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) {
+      return null;
+    }
+
+    final file = result.files.first;
+    final bytes = file.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      throw const ValidationFailure(
+        'Não foi possível ler o documento selecionado.',
+      );
+    }
+    if (bytes.lengthInBytes > maxReceiptBytes) {
+      throw const ValidationFailure(
+        'O documento selecionado excede 4,5 MB para análise pela IA.',
+      );
+    }
+
+    final ext =
+        (file.extension ?? _extractExtension(file.name)).toLowerCase().trim();
+    if (!allowedDocumentExtensions.contains(ext)) {
+      throw const ValidationFailure(
+        'Formato não suportado. Utilize PDF, JPG, PNG ou WEBP.',
+      );
+    }
+
+    final fileName = file.name.trim().isEmpty ? 'comprovante.$ext' : file.name;
+    return PickedReceiptImage(
+      bytes: bytes,
+      mimeType: _mimeTypeForExtension(ext),
+      fileName: fileName,
+    );
+  }
 
   Future<PickedReceiptImage?> _pick(ImageSource source) async {
     final file = await _picker.pickImage(
@@ -71,15 +124,30 @@ class ImagePickerMediaInputService implements MediaInputService {
   }
 
   static String _inferMimeType(String name, String? declared) {
-    if (declared != null &&
-        (declared == 'image/jpeg' ||
-            declared == 'image/png' ||
-            declared == 'image/webp')) {
-      return declared;
+    final normalized = declared?.trim().toLowerCase();
+    if (normalized == 'image/jpg') return 'image/jpeg';
+    if (normalized == 'image/jpeg' ||
+        normalized == 'image/png' ||
+        normalized == 'image/webp' ||
+        normalized == 'application/pdf') {
+      return normalized!;
     }
-    final lower = name.toLowerCase();
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.webp')) return 'image/webp';
-    return 'image/jpeg';
+    final ext = _extractExtension(name).toLowerCase();
+    return _mimeTypeForExtension(ext);
+  }
+
+  static String _mimeTypeForExtension(String ext) {
+    return switch (ext) {
+      'pdf' => 'application/pdf',
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      _ => 'image/jpeg',
+    };
+  }
+
+  static String _extractExtension(String fileName) {
+    final idx = fileName.lastIndexOf('.');
+    if (idx == -1 || idx == fileName.length - 1) return '';
+    return fileName.substring(idx + 1);
   }
 }
