@@ -10,6 +10,7 @@ import '../core/services/app_quick_action_service.dart';
 import '../core/services/shared_receipt_service.dart';
 import '../core/theme/app_theme.dart';
 import '../features/authentication/application/providers/auth_providers.dart';
+import '../features/notifications/application/providers/notification_providers.dart';
 import '../features/transactions/domain/entities/transaction_entity.dart';
 import '../shared/providers/app_bootstrap_provider.dart';
 import '../shared/providers/locale_provider.dart';
@@ -23,15 +24,19 @@ class FinanceControlApp extends ConsumerStatefulWidget {
   ConsumerState<FinanceControlApp> createState() => _FinanceControlAppState();
 }
 
-class _FinanceControlAppState extends ConsumerState<FinanceControlApp> {
+class _FinanceControlAppState extends ConsumerState<FinanceControlApp>
+    with WidgetsBindingObserver {
   StreamSubscription<SharedReceiptPayload>? _sharedReceiptSubscription;
   StreamSubscription<AppQuickAction>? _quickActionSubscription;
+  StreamSubscription<void>? _bankUpdatesSubscription;
   bool _pendingRouteScheduled = false;
   bool _quickActionRouteScheduled = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+
     final sharedService = ref.read(sharedReceiptServiceProvider);
     if (sharedService.isSupported) {
       sharedService.initialize();
@@ -53,10 +58,26 @@ class _FinanceControlAppState extends ConsumerState<FinanceControlApp> {
       });
     }
 
+    final bankListener = ref.read(bankNotificationListenerServiceProvider);
+    if (bankListener.isSupported) {
+      bankListener.initialize();
+      _bankUpdatesSubscription = bankListener.updatesStream.listen((_) {
+        if (!mounted) return;
+        ref
+            .read(bankNotificationDraftsControllerProvider.notifier)
+            .refreshAndSync();
+      });
+    }
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _executePendingShare();
       _executePendingQuickAction();
+      if (bankListener.isSupported) {
+        ref
+            .read(bankNotificationDraftsControllerProvider.notifier)
+            .refreshAndSync();
+      }
 
       if (sharedService.isSupported) {
         sharedService.consumeInitialSharedReceipt().then((initial) {
@@ -78,9 +99,23 @@ class _FinanceControlAppState extends ConsumerState<FinanceControlApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final bankListener = ref.read(bankNotificationListenerServiceProvider);
+      if (bankListener.isSupported) {
+        ref
+            .read(bankNotificationDraftsControllerProvider.notifier)
+            .refreshAndSync();
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _sharedReceiptSubscription?.cancel();
     _quickActionSubscription?.cancel();
+    _bankUpdatesSubscription?.cancel();
     super.dispose();
   }
 
@@ -172,6 +207,11 @@ class _FinanceControlAppState extends ConsumerState<FinanceControlApp> {
         ref.read(pendingAiReceiptPickerProvider.notifier).state = true;
         if (nowPath != AppRoutes.aiAssistant) {
           router.push(AppRoutes.aiAssistant);
+        }
+        break;
+      case AppQuickAction.reviewBankDrafts:
+        if (nowPath != AppRoutes.notifications) {
+          router.push(AppRoutes.notifications);
         }
         break;
     }

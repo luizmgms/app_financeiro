@@ -25,8 +25,10 @@ import '../../../budgets/application/providers/budget_providers.dart';
 import '../../../budgets/domain/services/budget_calculator.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../credit_cards/application/providers/credit_card_providers.dart';
+import '../../../notifications/application/controllers/bank_notification_drafts_controller.dart';
 import '../../../notifications/application/controllers/notification_controller.dart';
 import '../../../notifications/application/providers/notification_providers.dart';
+import '../../../notifications/presentation/widgets/bank_drafts_section.dart';
 import '../../../profile/application/providers/profile_providers.dart';
 import '../../../recurring/application/controllers/recurring_controller.dart';
 import '../../../reports/domain/services/financial_analytics_service.dart';
@@ -110,6 +112,27 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<BankNotificationDraftsState>(
+      bankNotificationDraftsControllerProvider,
+      (prev, next) {
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+        if (next.errorMessage != null &&
+            next.errorMessage != prev?.errorMessage) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(next.errorMessage!),
+              backgroundColor: AppColors.expense,
+            ),
+          );
+        } else if (next.successMessage != null &&
+            next.successMessage != prev?.successMessage) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(next.successMessage!)),
+          );
+        }
+      },
+    );
+
     final bootstrap = ref.watch(appBootstrapStateProvider);
     final authUser = ref.watch(currentAuthUserProvider);
     _scheduleAutomationSyncIfNeeded(
@@ -118,6 +141,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
     );
     final unreadNotificationsCount =
         ref.watch(unreadNotificationsCountProvider);
+    final pendingBankDraftsCount =
+        ref.watch(pendingBankDraftsCountProvider);
+    final totalBellCount = unreadNotificationsCount + pendingBankDraftsCount;
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final monthStartDay = profile?.monthStartDay ?? 1;
     if (_activePeriod.type != DatePeriodType.custom &&
@@ -201,11 +227,9 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             tooltip: 'Notificações',
             onPressed: () => context.push(AppRoutes.notifications),
             icon: Badge(
-              isLabelVisible: unreadNotificationsCount > 0,
+              isLabelVisible: totalBellCount > 0,
               label: Text(
-                unreadNotificationsCount > 99
-                    ? '99+'
-                    : '$unreadNotificationsCount',
+                totalBellCount > 99 ? '99+' : '$totalBellCount',
               ),
               child: const Icon(Icons.notifications_outlined),
             ),
@@ -232,6 +256,10 @@ class _DashboardPageState extends ConsumerState<DashboardPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (pendingBankDraftsCount > 0) ...[
+                  const BankDraftsCard(maxVisibleDrafts: 3),
+                  const SizedBox(height: 10),
+                ],
                 if (bootstrap.firebase.isReady || accounts.isNotEmpty) ...[
                   _AccountsBalancesCard(
                     accounts: activeAccounts,

@@ -11,6 +11,7 @@ import '../../../../shared/providers/locale_provider.dart';
 import '../../../../shared/providers/theme_mode_provider.dart';
 import '../../../authentication/application/controllers/auth_controller.dart';
 import '../../../authentication/application/providers/auth_providers.dart';
+import '../../../notifications/application/providers/notification_providers.dart';
 import '../../../profile/application/controllers/profile_controller.dart';
 import '../../../profile/application/providers/profile_providers.dart';
 
@@ -26,6 +27,7 @@ class SettingsPage extends ConsumerWidget {
     final bootstrap = ref.watch(appBootstrapStateProvider);
     final authUser = ref.watch(currentAuthUserProvider);
     final userProfile = ref.watch(userProfileProvider).valueOrNull;
+    final bankDraftsState = ref.watch(bankNotificationDraftsControllerProvider);
     final theme = Theme.of(context);
     final firebaseColor = switch (bootstrap.firebase.status) {
       FirebaseConnectionStatus.connected => AppColors.income,
@@ -232,6 +234,28 @@ class SettingsPage extends ConsumerWidget {
                         trailing: const Icon(Icons.chevron_right_rounded),
                         onTap: () => context.push(AppRoutes.notifications),
                       ),
+                      if (PlatformInfo.isAndroid) ...[
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: Icon(
+                            Icons.account_balance_outlined,
+                            color: bankDraftsState.hasPermission &&
+                                    bankDraftsState.captureEnabled
+                                ? AppColors.income
+                                : null,
+                          ),
+                          title: const Text('Captura de notificações bancárias'),
+                          subtitle: Text(
+                            !bankDraftsState.hasPermission
+                                ? 'Permissão pendente no Android — toque para configurar'
+                                : (bankDraftsState.captureEnabled
+                                    ? 'Ativa no aparelho (${bankDraftsState.drafts.length} rascunho(s) pendente(s))'
+                                    : 'Captura pausada localmente'),
+                          ),
+                          trailing: const Icon(Icons.chevron_right_rounded),
+                          onTap: () => context.push(AppRoutes.notifications),
+                        ),
+                      ],
                       if (authUser?.isAdmin == true) ...[
                         const Divider(height: 1),
                         ListTile(

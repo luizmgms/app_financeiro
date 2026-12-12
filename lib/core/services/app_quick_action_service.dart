@@ -6,7 +6,8 @@ import '../utils/platform_info.dart';
 enum AppQuickAction {
   newExpense('new_expense'),
   aiChat('ai_chat'),
-  sendReceipt('send_receipt');
+  sendReceipt('send_receipt'),
+  reviewBankDrafts('review_bank_drafts');
 
   const AppQuickAction(this.wireValue);
 

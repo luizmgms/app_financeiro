@@ -9,9 +9,11 @@ import '../../../authentication/application/providers/auth_providers.dart';
 import '../../../profile/application/controllers/profile_controller.dart';
 import '../../../profile/application/providers/profile_providers.dart';
 import '../../../profile/domain/entities/user_profile.dart';
+import '../../application/controllers/bank_notification_drafts_controller.dart';
 import '../../application/controllers/notification_controller.dart';
 import '../../application/providers/notification_providers.dart';
 import '../../domain/entities/app_notification_entity.dart';
+import '../widgets/bank_drafts_section.dart';
 import '../widgets/custom_reminder_dialog.dart';
 
 /// Central de Notificações e Alertas Financeiros com configuração de antecedência,
@@ -73,9 +75,28 @@ class _NotificationsPageState extends ConsumerState<NotificationsPage> {
         );
       }
     });
+    ref.listen<BankNotificationDraftsState>(
+        bankNotificationDraftsControllerProvider, (prev, next) {
+      if (!mounted) return;
+      if (next.errorMessage != null &&
+          next.errorMessage != prev?.errorMessage) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(next.errorMessage!),
+            backgroundColor: AppColors.expense,
+          ),
+        );
+      } else if (next.successMessage != null &&
+          next.successMessage != prev?.successMessage) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(next.successMessage!)),
+        );
+      }
+    });
 
     final notificationsAsync = ref.watch(notificationsStreamProvider);
     final unreadCount = ref.watch(unreadNotificationsCountProvider);
+    final draftsState = ref.watch(bankNotificationDraftsControllerProvider);
     final profile = ref.watch(userProfileProvider).valueOrNull;
     final authUser = ref.watch(currentAuthUserProvider);
     final notifState = ref.watch(notificationControllerProvider);
@@ -189,6 +210,11 @@ class _NotificationsPageState extends ConsumerState<NotificationsPage> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
                 children: [
+                  if (draftsState.drafts.isNotEmpty &&
+                      (_filter == 'all' || _filter == 'drafts')) ...[
+                    const BankDraftsCard(maxVisibleDrafts: 40),
+                    const SizedBox(height: 12),
+                  ],
                   if (effectiveProfile != null)
                     Card(
                       child: Padding(
@@ -318,8 +344,16 @@ class _NotificationsPageState extends ConsumerState<NotificationsPage> {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        for (final entry in const [
+                        for (final entry in [
                           ('all', 'Todos'),
+                          if (draftsState.drafts.isNotEmpty ||
+                              PlatformInfo.isAndroid)
+                            (
+                              'drafts',
+                              draftsState.drafts.isEmpty
+                                  ? 'Rascunhos'
+                                  : 'Rascunhos (${draftsState.drafts.length})'
+                            ),
                           ('unread', 'Não lidos'),
                           ('bills', 'Contas'),
                           ('invoices', 'Faturas'),
@@ -337,20 +371,32 @@ class _NotificationsPageState extends ConsumerState<NotificationsPage> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  if (visible.isEmpty)
-                    SizedBox(
-                      height: 300,
+                  if (_filter == 'drafts' && draftsState.drafts.isEmpty)
+                    const SizedBox(
+                      height: 240,
                       child: EmptyStateView(
-                        icon: Icons.notifications_none_rounded,
-                        title: 'Nenhuma notificação neste filtro',
+                        icon: Icons.account_balance_outlined,
+                        title: 'Nenhum rascunho bancário pendente',
                         description:
-                            'Quando houver contas próximas do vencimento, faturas abertas, receitas previstas ou lembretes criados, eles aparecerão aqui.',
-                        actionLabel: 'Criar lembrete',
-                        onAction: () => showCustomReminderDialog(context),
+                            'Quando o Android capturar uma compra no cartão ou PIX e criar um rascunho local, ele aparecerá aqui para confirmação em 1 toque.',
                       ),
-                    )
-                  else
-                    for (final item in visible)
+                    ),
+                  if (_filter != 'drafts') ...[
+                    if (visible.isEmpty &&
+                        !(_filter == 'all' && draftsState.drafts.isNotEmpty))
+                      SizedBox(
+                        height: 300,
+                        child: EmptyStateView(
+                          icon: Icons.notifications_none_rounded,
+                          title: 'Nenhuma notificação neste filtro',
+                          description:
+                              'Quando houver contas próximas do vencimento, faturas abertas, receitas previstas ou lembretes criados, eles aparecerão aqui.',
+                          actionLabel: 'Criar lembrete',
+                          onAction: () => showCustomReminderDialog(context),
+                        ),
+                      )
+                    else
+                      for (final item in visible)
                       Builder(
                         builder: (context) {
                           final color = _colorForType(item.type);
@@ -496,6 +542,11 @@ class _NotificationsPageState extends ConsumerState<NotificationsPage> {
                           );
                         },
                       ),
+                  ],
+                  if (PlatformInfo.isAndroid) ...[
+                    const SizedBox(height: 12),
+                    const BankNotificationSetupCard(),
+                  ],
                 ],
               ),
             ),

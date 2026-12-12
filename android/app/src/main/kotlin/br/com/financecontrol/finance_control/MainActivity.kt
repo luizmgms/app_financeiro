@@ -1,5 +1,7 @@
 package br.com.financecontrol.finance_control
 
+import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -18,9 +21,11 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val SHARE_CHANNEL = "br.com.financecontrol.finance_control/shared_receipt"
         private const val QUICK_ACTIONS_CHANNEL = "br.com.financecontrol.finance_control/quick_actions"
+        private const val BANK_NOTIFICATIONS_CHANNEL = "br.com.financecontrol.finance_control/bank_notifications"
         const val ACTION_NEW_EXPENSE = "br.com.financecontrol.finance_control.ACTION_NEW_EXPENSE"
         const val ACTION_AI_CHAT = "br.com.financecontrol.finance_control.ACTION_AI_CHAT"
         const val ACTION_SEND_RECEIPT = "br.com.financecontrol.finance_control.ACTION_SEND_RECEIPT"
+        const val ACTION_REVIEW_BANK_DRAFTS = "br.com.financecontrol.finance_control.ACTION_REVIEW_BANK_DRAFTS"
         const val EXTRA_QUICK_ACTION = "quick_action"
         private const val MAX_AI_BYTES = 4500 * 1024
         private const val MAX_RAW_READ_BYTES = 20 * 1024 * 1024
@@ -29,6 +34,7 @@ class MainActivity : FlutterActivity() {
 
     private var sharedReceiptChannel: MethodChannel? = null
     private var quickActionsChannel: MethodChannel? = null
+    private var bankNotificationsChannel: MethodChannel? = null
     private var pendingSharedReceipt: Map<String, Any>? = null
     private var pendingQuickAction: String? = null
 
@@ -65,6 +71,11 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onDestroy() {
+        BankNotificationStore.setLiveListener(null)
+        super.onDestroy()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         sharedReceiptChannel = MethodChannel(
@@ -98,6 +109,63 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        bankNotificationsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            BANK_NOTIFICATIONS_CHANNEL,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getStatus" -> {
+                        result.success(
+                            mapOf(
+                                "hasPermission" to BankNotificationStore.hasNotificationListenerPermission(applicationContext),
+                                "captureEnabled" to BankNotificationStore.isCaptureEnabled(applicationContext),
+                                "notifyOnCapture" to BankNotificationStore.isNotifyOnCaptureEnabled(applicationContext),
+                                "queuedCount" to BankNotificationStore.peekQueuedCount(applicationContext),
+                            ),
+                        )
+                    }
+                    "consumePendingCapturedNotifications" -> {
+                        val items = BankNotificationStore.consumeCapturedNotifications(applicationContext)
+                        result.success(items)
+                    }
+                    "setCaptureEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        BankNotificationStore.setCaptureEnabled(applicationContext, enabled)
+                        result.success(true)
+                    }
+                    "setNotifyOnCaptureEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        BankNotificationStore.setNotifyOnCaptureEnabled(applicationContext, enabled)
+                        result.success(true)
+                    }
+                    "openNotificationListenerSettings" -> {
+                        try {
+                            val settingsIntent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(settingsIntent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "cancelDraftNotification" -> {
+                        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        manager?.cancel(BankNotificationListenerService.DRAFT_NOTIFICATION_ID)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        BankNotificationStore.setLiveListener {
+            runOnUiThread {
+                bankNotificationsChannel?.invokeMethod("onPendingDraftsAvailable", null)
+            }
+        }
     }
 
     private fun extractQuickAction(intent: Intent?): String? {
@@ -109,8 +177,9 @@ class MainActivity : FlutterActivity() {
             ACTION_NEW_EXPENSE -> "new_expense"
             ACTION_AI_CHAT -> "ai_chat"
             ACTION_SEND_RECEIPT -> "send_receipt"
+            ACTION_REVIEW_BANK_DRAFTS -> "review_bank_drafts"
             else -> when (intent.getStringExtra(EXTRA_QUICK_ACTION)?.trim()?.lowercase()) {
-                "new_expense", "ai_chat", "send_receipt" ->
+                "new_expense", "ai_chat", "send_receipt", "review_bank_drafts" ->
                     intent.getStringExtra(EXTRA_QUICK_ACTION)?.trim()?.lowercase()
                 else -> null
             }

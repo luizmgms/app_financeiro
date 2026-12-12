@@ -13,4 +13,6 @@
     <string name="widget_action_new_expense">Nova despesa</string>
     <string name="widget_action_ai_chat">Falar com a IA</string>
     <string name="widget_action_send_receipt">Enviar comprovante</string>
+
+    <string name="bank_listener_service_name">Finance Control — Leitura de Notificações Bancárias</string>
 </resources>
