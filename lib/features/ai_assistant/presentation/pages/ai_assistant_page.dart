@@ -29,6 +29,7 @@ class AiAssistantPage extends ConsumerStatefulWidget {
 class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
   final _inputController = TextEditingController();
   final _scrollController = ScrollController();
+  bool _isShowingReceiptSheet = false;
 
   static const _quickPrompts = <String>[
     'Gastei R\$ 45 no almoço',
@@ -46,6 +47,7 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
       if (mounted) {
         ref.read(aiAssistantControllerProvider.notifier).loadStatus();
         _consumePendingSharedReceipt();
+        _consumePendingReceiptPicker();
       }
     });
   }
@@ -63,6 +65,119 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
     if (pending.hasValidDocument) {
       await controller.analyzeReceiptImage(pending.toPickedReceiptImage());
       _scrollToBottom();
+    }
+  }
+
+  Future<void> _consumePendingReceiptPicker() async {
+    if (_isShowingReceiptSheet) return;
+    final shouldOpen = ref.read(pendingAiReceiptPickerProvider);
+    if (!shouldOpen) return;
+    ref.read(pendingAiReceiptPickerProvider.notifier).state = false;
+
+    final aiState = ref.read(aiAssistantControllerProvider);
+    if (!aiState.aiAssistantEnabled) {
+      ref.read(aiAssistantControllerProvider.notifier).reportInputError(
+            'O Assistente Financeiro IA está desativado nas configurações de privacidade.',
+          );
+      return;
+    }
+
+    await _showReceiptSourceSheet();
+  }
+
+  Future<void> _showReceiptSourceSheet() async {
+    if (_isShowingReceiptSheet || !mounted) return;
+    final mediaService = ref.read(mediaInputServiceProvider);
+    _isShowingReceiptSheet = true;
+    String? choice;
+    try {
+      choice = await showModalBottomSheet<String>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (sheetContext) {
+          final theme = Theme.of(sheetContext);
+          return SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Enviar comprovante para a IA',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Escolha como deseja enviar o cupom, print ou documento PDF.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  if (mediaService.supportsCameraCapture)
+                    ListTile(
+                      leading: const Icon(
+                        Icons.photo_camera_outlined,
+                        color: AppColors.primaryLight,
+                      ),
+                      title: const Text('Tirar foto (Câmera)'),
+                      subtitle:
+                          const Text('Fotografar cupom ou recibo em papel'),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      onTap: () => Navigator.of(sheetContext).pop('camera'),
+                    ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.photo_library_outlined,
+                      color: AppColors.primaryLight,
+                    ),
+                    title: const Text('Imagem da galeria'),
+                    subtitle: const Text('Print, PNG, JPG ou WEBP'),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    onTap: () => Navigator.of(sheetContext).pop('gallery'),
+                  ),
+                  ListTile(
+                    leading: const Icon(
+                      Icons.picture_as_pdf_outlined,
+                      color: AppColors.primaryLight,
+                    ),
+                    title: const Text('Selecionar documento PDF'),
+                    subtitle:
+                        const Text('Comprovante bancário ou fatura em PDF'),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    onTap: () => Navigator.of(sheetContext).pop('pdf'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    } finally {
+      _isShowingReceiptSheet = false;
+    }
+
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'camera':
+        await _handleReceiptPick(fromCamera: true);
+        break;
+      case 'gallery':
+        await _handleReceiptPick(fromCamera: false);
+        break;
+      case 'pdf':
+        await _handleDocumentPick();
+        break;
     }
   }
 
@@ -318,6 +433,17 @@ class _AiAssistantPageState extends ConsumerState<AiAssistantPage> {
       (_, next) {
         if (next != null) {
           _consumePendingSharedReceipt();
+        }
+      },
+    );
+    ref.listen<bool>(
+      pendingAiReceiptPickerProvider,
+      (_, next) {
+        if (next) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _consumePendingReceiptPicker();
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
         }
       },
     );

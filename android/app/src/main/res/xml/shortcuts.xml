@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_expense"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_expense"
+        android:shortcutShortLabel="@string/shortcut_new_expense_short"
+        android:shortcutLongLabel="@string/shortcut_new_expense_long">
+        <intent
+            android:action="br.com.financecontrol.finance_control.ACTION_NEW_EXPENSE"
+            android:targetPackage="br.com.financecontrol.finance_control"
+            android:targetClass="br.com.financecontrol.finance_control.MainActivity">
+            <extra
+                android:name="quick_action"
+                android:value="new_expense" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="ai_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ai_chat"
+        android:shortcutShortLabel="@string/shortcut_ai_chat_short"
+        android:shortcutLongLabel="@string/shortcut_ai_chat_long">
+        <intent
+            android:action="br.com.financecontrol.finance_control.ACTION_AI_CHAT"
+            android:targetPackage="br.com.financecontrol.finance_control"
+            android:targetClass="br.com.financecontrol.finance_control.MainActivity">
+            <extra
+                android:name="quick_action"
+                android:value="ai_chat" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="send_receipt"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_send_receipt"
+        android:shortcutShortLabel="@string/shortcut_send_receipt_short"
+        android:shortcutLongLabel="@string/shortcut_send_receipt_long">
+        <intent
+            android:action="br.com.financecontrol.finance_control.ACTION_SEND_RECEIPT"
+            android:targetPackage="br.com.financecontrol.finance_control"
+            android:targetClass="br.com.financecontrol.finance_control.MainActivity">
+            <extra
+                android:name="quick_action"
+                android:value="send_receipt" />
+        </intent>
+    </shortcut>
+</shortcuts>

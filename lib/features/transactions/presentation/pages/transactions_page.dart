@@ -7,6 +7,7 @@ import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/utils/date_formatter.dart';
 import '../../../../core/widgets/empty_state_view.dart';
 import '../../../../shared/models/date_period.dart';
+import '../../../../shared/providers/app_bootstrap_provider.dart';
 import '../../../../shared/widgets/summary_metric_card.dart';
 import '../../../accounts/application/providers/account_providers.dart';
 import '../../../accounts/presentation/widgets/transfer_form_dialog.dart';
@@ -31,6 +32,34 @@ class TransactionsPage extends ConsumerStatefulWidget {
 
 class _TransactionsPageState extends ConsumerState<TransactionsPage> {
   final _searchController = TextEditingController();
+  bool _isOpeningQuickExpense = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _consumePendingTransactionForm();
+      }
+    });
+  }
+
+  Future<void> _consumePendingTransactionForm() async {
+    if (_isOpeningQuickExpense) return;
+    final pendingKind = ref.read(pendingTransactionFormKindProvider);
+    if (pendingKind == null) return;
+    ref.read(pendingTransactionFormKindProvider.notifier).state = null;
+
+    _isOpeningQuickExpense = true;
+    try {
+      await showTransactionFormDialog(
+        context,
+        initialKind: pendingKind,
+      );
+    } finally {
+      _isOpeningQuickExpense = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -124,6 +153,20 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
         );
       }
     });
+
+    ref.listen<TransactionKind?>(
+      pendingTransactionFormKindProvider,
+      (_, next) {
+        if (next != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _consumePendingTransactionForm();
+            }
+          });
+          WidgetsBinding.instance.ensureVisualUpdate();
+        }
+      },
+    );
 
     final transactionsAsync = ref.watch(transactionsStreamProvider);
     final filtered = ref.watch(filteredTransactionsProvider);

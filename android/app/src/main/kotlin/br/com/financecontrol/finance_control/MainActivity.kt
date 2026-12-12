@@ -17,30 +17,51 @@ import kotlin.math.roundToInt
 class MainActivity : FlutterActivity() {
     companion object {
         private const val SHARE_CHANNEL = "br.com.financecontrol.finance_control/shared_receipt"
+        private const val QUICK_ACTIONS_CHANNEL = "br.com.financecontrol.finance_control/quick_actions"
+        const val ACTION_NEW_EXPENSE = "br.com.financecontrol.finance_control.ACTION_NEW_EXPENSE"
+        const val ACTION_AI_CHAT = "br.com.financecontrol.finance_control.ACTION_AI_CHAT"
+        const val ACTION_SEND_RECEIPT = "br.com.financecontrol.finance_control.ACTION_SEND_RECEIPT"
+        const val EXTRA_QUICK_ACTION = "quick_action"
         private const val MAX_AI_BYTES = 4500 * 1024
         private const val MAX_RAW_READ_BYTES = 20 * 1024 * 1024
         private const val MAX_IMAGE_DIMENSION = 1600
     }
 
     private var sharedReceiptChannel: MethodChannel? = null
+    private var quickActionsChannel: MethodChannel? = null
     private var pendingSharedReceipt: Map<String, Any>? = null
+    private var pendingQuickAction: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             pendingSharedReceipt = extractSharedReceipt(intent)
+            pendingQuickAction = extractQuickAction(intent)
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val payload = extractSharedReceipt(intent) ?: return
-        val channel = sharedReceiptChannel
-        if (channel != null) {
-            channel.invokeMethod("onSharedReceipt", payload)
-        } else {
-            pendingSharedReceipt = payload
+
+        val sharedPayload = extractSharedReceipt(intent)
+        if (sharedPayload != null) {
+            val shareChannel = sharedReceiptChannel
+            if (shareChannel != null) {
+                shareChannel.invokeMethod("onSharedReceipt", sharedPayload)
+            } else {
+                pendingSharedReceipt = sharedPayload
+            }
+        }
+
+        val quickAction = extractQuickAction(intent)
+        if (quickAction != null) {
+            val actionChannel = quickActionsChannel
+            if (actionChannel != null) {
+                actionChannel.invokeMethod("onQuickAction", quickAction)
+            } else {
+                pendingQuickAction = quickAction
+            }
         }
     }
 
@@ -61,10 +82,48 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+
+        quickActionsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            QUICK_ACTIONS_CHANNEL,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "consumeInitialQuickAction" -> {
+                        val action = pendingQuickAction
+                        pendingQuickAction = null
+                        result.success(action)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    private fun extractQuickAction(intent: Intent?): String? {
+        if (intent == null) return null
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return null
+        }
+        return when (intent.action) {
+            ACTION_NEW_EXPENSE -> "new_expense"
+            ACTION_AI_CHAT -> "ai_chat"
+            ACTION_SEND_RECEIPT -> "send_receipt"
+            else -> when (intent.getStringExtra(EXTRA_QUICK_ACTION)?.trim()?.lowercase()) {
+                "new_expense", "ai_chat", "send_receipt" ->
+                    intent.getStringExtra(EXTRA_QUICK_ACTION)?.trim()?.lowercase()
+                else -> null
+            }
+        }
     }
 
     private fun extractSharedReceipt(intent: Intent?): Map<String, Any>? {
-        if (intent == null || intent.action != Intent.ACTION_SEND) return null
+        if (intent == null ||
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0 ||
+            intent.action != Intent.ACTION_SEND
+        ) {
+            return null
+        }
 
         val streamUri = resolveStreamUri(intent) ?: return null
         val rawName = resolveDisplayName(streamUri)

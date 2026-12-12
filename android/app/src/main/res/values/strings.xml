@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_new_expense_short">Nova despesa</string>
+    <string name="shortcut_new_expense_long">Nova despesa</string>
+    <string name="shortcut_ai_chat_short">Falar com IA</string>
+    <string name="shortcut_ai_chat_long">Falar com a IA</string>
+    <string name="shortcut_send_receipt_short">Comprovante</string>
+    <string name="shortcut_send_receipt_long">Enviar comprovante</string>
+
+    <string name="widget_title">Finance Control</string>
+    <string name="widget_subtitle">Acesso rápido</string>
+    <string name="widget_description">Atalhos rápidos para nova despesa, IA ou envio de comprovante.</string>
+    <string name="widget_action_new_expense">Nova despesa</string>
+    <string name="widget_action_ai_chat">Falar com a IA</string>
+    <string name="widget_action_send_receipt">Enviar comprovante</string>
+</resources>
