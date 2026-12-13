@@ -241,6 +241,7 @@ class _FakeAccountRepo implements AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
 }
 
@@ -352,6 +353,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
   @override
   Future<void> recordCardStandaloneRefund({
@@ -362,6 +364,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
   @override
   Future<void> recordAccountInstallmentPurchase({
@@ -374,6 +377,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required DateTime purchaseDate,
     required DateTime firstDueDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
   @override
   Future<void> payInvoice({
@@ -381,6 +385,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
   @override
   Future<void> refundOrCancelCardPurchase({

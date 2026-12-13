@@ -1,13 +1,44 @@
 {
     "name": "Finance Control",
     "short_name": "Finance Control",
-    "start_url": ".",
+    "start_url": "/",
+    "scope": "/",
     "display": "standalone",
     "background_color": "#070E1E",
     "theme_color": "#0F766E",
     "description": "Gestão Financeira Pessoal inteligente com controle de contas, cartões e IA.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
+    "launch_handler": {
+        "client_mode": [
+            "navigate-existing",
+            "auto"
+        ]
+    },
+    "share_target": {
+        "action": "/share-target",
+        "method": "POST",
+        "enctype": "multipart/form-data",
+        "params": {
+            "title": "title",
+            "text": "text",
+            "url": "url",
+            "files": [
+                {
+                    "name": "receipt",
+                    "accept": [
+                        "image/*",
+                        "application/pdf",
+                        ".pdf",
+                        ".jpg",
+                        ".jpeg",
+                        ".png",
+                        ".webp"
+                    ]
+                }
+            ]
+        }
+    },
     "icons": [
         {
             "src": "icons/Icon-192.png",

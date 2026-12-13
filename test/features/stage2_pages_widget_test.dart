@@ -156,6 +156,7 @@ class _FakeAccountRepo implements AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final srcIdx = store.accounts.indexWhere((a) => a.id == sourceAccountId);
     final dstIdx =

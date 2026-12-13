@@ -121,6 +121,7 @@ class _FakeBankCardRepo implements CreditCardRepository {
     required DateTime purchaseDate,
     int installmentCount = 1,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     store.createdCardPurchases.add({
       'cardId': cardId,

@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/services/firebase_bootstrap_service.dart';
 import '../../domain/entities/account_entity.dart';
 import '../../domain/repositories/account_repository.dart';
@@ -104,6 +105,7 @@ class AccountRepositoryImpl implements AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     _ensureReady();
     try {
@@ -115,6 +117,7 @@ class AccountRepositoryImpl implements AccountRepository {
         transferDate: transferDate,
         description: description,
         notes: notes,
+        newAttachments: newAttachments,
       );
     } on Failure {
       rethrow;

@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/utils/date_formatter.dart';
 import '../../../../shared/models/money.dart';
 import '../../../../shared/widgets/date_time_picker_row.dart';
+import '../../../../shared/widgets/picked_attachments_field.dart';
 import '../../../accounts/application/providers/account_providers.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../categories/domain/entities/category_entity.dart';
@@ -88,6 +90,7 @@ class _CardPurchaseFormDialogState
   RecurringFrequency _recurringFrequency = RecurringFrequency.monthly;
   DateTime _purchaseDate = DateTime.now();
   String? _localError;
+  final List<PickedAttachment> _newAttachments = [];
 
   bool get _isAccountMode => _mode == CardLaunchMode.accountInstallment;
   bool get _isRefundMode => _mode == CardLaunchMode.standaloneRefund;
@@ -154,6 +157,7 @@ class _CardPurchaseFormDialogState
         purchaseDate: _purchaseDate,
         totalInstallments: _installments,
         notes: _notesController.text,
+        newAttachments: _newAttachments,
       );
       errorResult = ref.read(creditCardControllerProvider).errorMessage;
     } else if (_isRefundMode) {
@@ -168,6 +172,7 @@ class _CardPurchaseFormDialogState
         amountCents: parsedCents,
         refundDate: _purchaseDate,
         notes: _notesController.text,
+        newAttachments: _newAttachments,
       );
       errorResult = ref.read(creditCardControllerProvider).errorMessage;
     } else if (_isRecurringPurchase) {
@@ -201,6 +206,7 @@ class _CardPurchaseFormDialogState
         purchaseDate: _purchaseDate,
         totalInstallments: _installments,
         notes: _notesController.text,
+        newAttachments: _newAttachments,
       );
       errorResult = ref.read(creditCardControllerProvider).errorMessage;
     }
@@ -719,6 +725,18 @@ class _CardPurchaseFormDialogState
                     labelText: 'Observações (opcional)',
                   ),
                 ),
+                if (!_isRecurringPurchase) ...[
+                  const SizedBox(height: 8),
+                  PickedAttachmentsField(
+                    attachments: _newAttachments,
+                    enabled: !isLoading,
+                    onAdded: (picked) =>
+                        setState(() => _newAttachments.add(picked)),
+                    onRemoved: (picked) =>
+                        setState(() => _newAttachments.remove(picked)),
+                    onError: (msg) => setState(() => _localError = msg),
+                  ),
+                ],
               ],
             ),
           ),

@@ -1,3 +1,4 @@
+import '../../../../core/services/attachment_storage_service.dart';
 import '../entities/account_entity.dart';
 
 /// Contrato de persistência de contas e transferências atômicas entre contas.
@@ -33,5 +34,6 @@ abstract class AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   });
 }

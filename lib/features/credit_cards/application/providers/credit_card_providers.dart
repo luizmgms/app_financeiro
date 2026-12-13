@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../shared/providers/app_bootstrap_provider.dart';
 import '../../../authentication/application/providers/auth_providers.dart';
 import '../../../installments/domain/entities/installment_plan_entity.dart';
+import '../../../transactions/application/providers/transaction_providers.dart';
 import '../../data/datasources/credit_card_remote_datasource.dart';
 import '../../data/repositories/credit_card_repository_impl.dart';
 import '../../domain/entities/credit_card_entity.dart';
@@ -10,7 +11,9 @@ import '../../domain/repositories/credit_card_repository.dart';
 
 final creditCardRemoteDatasourceProvider =
     Provider<CreditCardRemoteDatasource>((ref) {
-  return CreditCardRemoteDatasource();
+  return CreditCardRemoteDatasource(
+    attachmentStorage: ref.watch(attachmentStorageServiceProvider),
+  );
 });
 
 final creditCardRepositoryProvider = Provider<CreditCardRepository>((ref) {

@@ -42,6 +42,51 @@ abstract class AttachmentStorageService {
   Future<void> deleteAttachmentByPath(String storagePath);
 }
 
+extension AttachmentStorageBatchExtension on AttachmentStorageService {
+  /// Faz upload em lote para o Storage com rollback automático dos arquivos já
+  /// enviados caso algum item da lista falhe antes da persistência no Firestore.
+  Future<List<TransactionAttachment>> uploadTransactionAttachments({
+    required String userId,
+    required String transactionId,
+    required List<PickedAttachment> files,
+  }) async {
+    if (files.isEmpty) return const <TransactionAttachment>[];
+
+    final uploaded = <TransactionAttachment>[];
+    try {
+      for (final file in files) {
+        final saved = await uploadTransactionAttachment(
+          userId: userId,
+          transactionId: transactionId,
+          attachment: file,
+        );
+        uploaded.add(saved);
+      }
+      return uploaded;
+    } catch (_) {
+      await deleteAttachmentsBestEffort(uploaded);
+      rethrow;
+    }
+  }
+
+  /// Remove anexos únicos do Storage em melhor esforço (tolerante a falhas/arquivos já ausentes).
+  Future<void> deleteAttachmentsBestEffort(
+    Iterable<TransactionAttachment> attachments,
+  ) async {
+    final uniquePaths = <String>{
+      for (final item in attachments)
+        if (item.storagePath.trim().isNotEmpty) item.storagePath.trim(),
+    };
+    for (final path in uniquePaths) {
+      try {
+        await deleteAttachmentByPath(path);
+      } catch (_) {
+        // Ignora erro de limpeza para preservar erro principal ou rollback concluído.
+      }
+    }
+  }
+}
+
 class FirebaseAttachmentStorageService implements AttachmentStorageService {
   FirebaseAttachmentStorageService({
     FirebaseStorage? storage,

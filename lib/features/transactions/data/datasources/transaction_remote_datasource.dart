@@ -63,7 +63,7 @@ class TransactionRemoteDatasource {
     List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final docRef = _transactionsCollection(userId).doc();
-    final uploaded = await _uploadAttachments(
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
       userId: userId,
       transactionId: docRef.id,
       files: newAttachments,
@@ -108,7 +108,7 @@ class TransactionRemoteDatasource {
       });
       return toSave;
     } catch (_) {
-      await _cleanupUploaded(uploaded);
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
       rethrow;
     }
   }
@@ -120,7 +120,7 @@ class TransactionRemoteDatasource {
     List<TransactionAttachment> removedAttachments =
         const <TransactionAttachment>[],
   }) async {
-    final uploaded = await _uploadAttachments(
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
       userId: userId,
       transactionId: transaction.id,
       files: newAttachments,
@@ -222,10 +222,10 @@ class TransactionRemoteDatasource {
         }
       });
 
-      await _cleanupUploaded(removedAttachments);
+      await _attachmentStorage.deleteAttachmentsBestEffort(removedAttachments);
       return toSave;
     } catch (_) {
-      await _cleanupUploaded(uploaded);
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
       rethrow;
     }
   }
@@ -304,6 +304,7 @@ class TransactionRemoteDatasource {
     final docRef = _transactionsCollection(userId).doc(transaction.id);
     List<TransactionAttachment> attachmentsToDelete =
         const <TransactionAttachment>[];
+    String? existingPlanId;
 
     await _db.runTransaction((tx) async {
       final snap = await tx.get(docRef);
@@ -317,6 +318,7 @@ class TransactionRemoteDatasource {
       }
 
       attachmentsToDelete = existing.attachments;
+      existingPlanId = existing.installmentPlanId;
       final now = DateTime.now();
 
       DocumentReference<Map<String, dynamic>>? recurringRef;
@@ -435,7 +437,29 @@ class TransactionRemoteDatasource {
       }
     });
 
-    await _cleanupUploaded(attachmentsToDelete);
+    await _cleanupIfUnreferenced(
+      userId: userId,
+      installmentPlanId: existingPlanId,
+      attachments: attachmentsToDelete,
+    );
+  }
+
+  Future<void> _cleanupIfUnreferenced({
+    required String userId,
+    required String? installmentPlanId,
+    required List<TransactionAttachment> attachments,
+  }) async {
+    if (attachments.isEmpty) return;
+    if (installmentPlanId != null && installmentPlanId.isNotEmpty) {
+      final siblingQuery = await _transactionsCollection(userId)
+          .where('installmentPlanId', isEqualTo: installmentPlanId)
+          .limit(1)
+          .get();
+      if (siblingQuery.docs.isNotEmpty) {
+        return;
+      }
+    }
+    await _attachmentStorage.deleteAttachmentsBestEffort(attachments);
   }
 
   Future<void> _deleteLinkedTransfer({
@@ -448,6 +472,7 @@ class TransactionRemoteDatasource {
     if (pairQuery.docs.isEmpty) return;
 
     final now = DateTime.now();
+    final attachmentsToDelete = <TransactionAttachment>[];
     await _db.runTransaction((tx) async {
       final legs = <TransactionEntity>[];
       final legRefs = <DocumentReference<Map<String, dynamic>>>[];
@@ -455,7 +480,9 @@ class TransactionRemoteDatasource {
       for (final doc in pairQuery.docs) {
         final snap = await tx.get(doc.reference);
         if (snap.exists) {
-          legs.add(TransactionModel.fromFirestore(snap));
+          final leg = TransactionModel.fromFirestore(snap);
+          legs.add(leg);
+          attachmentsToDelete.addAll(leg.attachments);
           legRefs.add(doc.reference);
         }
       }
@@ -491,41 +518,7 @@ class TransactionRemoteDatasource {
         }
       }
     });
-  }
 
-  Future<List<TransactionAttachment>> _uploadAttachments({
-    required String userId,
-    required String transactionId,
-    required List<PickedAttachment> files,
-  }) async {
-    if (files.isEmpty) return const <TransactionAttachment>[];
-
-    final uploaded = <TransactionAttachment>[];
-    try {
-      for (final file in files) {
-        final saved = await _attachmentStorage.uploadTransactionAttachment(
-          userId: userId,
-          transactionId: transactionId,
-          attachment: file,
-        );
-        uploaded.add(saved);
-      }
-      return uploaded;
-    } catch (_) {
-      await _cleanupUploaded(uploaded);
-      rethrow;
-    }
-  }
-
-  Future<void> _cleanupUploaded(
-    List<TransactionAttachment> attachments,
-  ) async {
-    for (final item in attachments) {
-      try {
-        await _attachmentStorage.deleteAttachmentByPath(item.storagePath);
-      } catch (_) {
-        // Limpeza em melhor esforço para não mascarar erro ou rollback já efetuado.
-      }
-    }
+    await _attachmentStorage.deleteAttachmentsBestEffort(attachmentsToDelete);
   }
 }

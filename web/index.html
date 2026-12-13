@@ -84,11 +84,82 @@
       setTimeout(() => splash.remove(), 320);
     }
 
+    // Limpa o marcador de query usado pelo redirecionamento PWA Share Target
+    // antes do bootstrap do GoRouter, preservando o comprovante em Cache Storage.
+    (function normalizeShareTargetUrl() {
+      try {
+        const currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.has('shared_receipt')) {
+          currentUrl.searchParams.delete('shared_receipt');
+          const cleanPath =
+            currentUrl.pathname +
+            (currentUrl.search ? currentUrl.search : '') +
+            currentUrl.hash;
+          window.history.replaceState(null, '', cleanPath || '/');
+        }
+      } catch (_) {}
+    })();
+
+    let __fcShareConsumeInFlight = null;
+
+    window.__fcConsumeWebSharedReceipt = async function () {
+      if (__fcShareConsumeInFlight) {
+        return __fcShareConsumeInFlight;
+      }
+
+      __fcShareConsumeInFlight = (async function () {
+        if (!('caches' in window)) return null;
+        try {
+          const cache = await caches.open('fc-share-target-v1');
+          const metaResponse = await cache.match('/__fc_shared_receipt_meta__');
+          if (!metaResponse) return null;
+
+          const meta = await metaResponse.json().catch(() => null);
+          const dataResponse = await cache.match('/__fc_shared_receipt__');
+
+          await cache.delete('/__fc_shared_receipt_meta__');
+          await cache.delete('/__fc_shared_receipt__');
+
+          if (!meta || typeof meta !== 'object') {
+            return null;
+          }
+          if (meta.error && String(meta.error).trim().length > 0) {
+            return { error: String(meta.error) };
+          }
+          if (!dataResponse) {
+            return null;
+          }
+
+          const buffer = await dataResponse.arrayBuffer();
+          if (!buffer || buffer.byteLength <= 0) {
+            return { error: 'Não foi possível ler o comprovante compartilhado.' };
+          }
+
+          return {
+            bytes: new Uint8Array(buffer),
+            mimeType: meta.mimeType || dataResponse.headers.get('Content-Type') || '',
+            fileName: meta.fileName || '',
+          };
+        } catch (_) {
+          return { error: 'Não foi possível acessar o comprovante compartilhado no navegador.' };
+        } finally {
+          __fcShareConsumeInFlight = null;
+        }
+      })();
+
+      return __fcShareConsumeInFlight;
+    };
+
     window.addEventListener('load', function(ev) {
+      const resolvedSwUrl = serviceWorkerVersion
+        ? `app_service_worker.js?v=${serviceWorkerVersion}`
+        : 'app_service_worker.js';
+
       // Download main.dart.js
       _flutter.loader.loadEntrypoint({
         serviceWorker: {
           serviceWorkerVersion: serviceWorkerVersion,
+          serviceWorkerUrl: resolvedSwUrl,
         },
         onEntrypointLoaded: function(engineInitializer) {
           engineInitializer.initializeEngine().then(function(appRunner) {

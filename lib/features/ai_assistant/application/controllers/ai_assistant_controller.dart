@@ -677,6 +677,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             transferDate: effectiveDate,
             description: item.description,
             notes: _composeNotes(item),
+            newAttachments: _buildAttachmentsFromPending(pendingAttachment),
           );
       if (!ok) {
         state = state.copyWith(
@@ -712,6 +713,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             invoiceId: matchingInvoices.first.id,
             paymentAccountId: acc.id,
             paymentDate: effectiveDate,
+            newAttachments: _buildAttachmentsFromPending(pendingAttachment),
           );
       if (!ok) {
         state = state.copyWith(
@@ -751,6 +753,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             purchaseDate: effectiveDate,
             totalInstallments: item.installments,
             notes: _composeNotes(item),
+            newAttachments: _buildAttachmentsFromPending(pendingAttachment),
           );
       if (!ok) {
         state = state.copyWith(
@@ -775,6 +778,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             amountCents: item.amountCents,
             refundDate: effectiveDate,
             notes: _composeNotes(item),
+            newAttachments: _buildAttachmentsFromPending(pendingAttachment),
           );
       if (!ok) {
         state = state.copyWith(
@@ -832,16 +836,7 @@ class AiAssistantController extends Notifier<AiAssistantState> {
             ? TransactionStatus.received
             : TransactionStatus.paid);
 
-    final attachmentsForTx = pendingAttachment != null
-        ? <PickedAttachment>[
-            PickedAttachment(
-              id: const Uuid().v4(),
-              name: pendingAttachment.name,
-              bytes: pendingAttachment.bytes,
-              contentType: pendingAttachment.contentType,
-            ),
-          ]
-        : const <PickedAttachment>[];
+    final attachmentsForTx = _buildAttachmentsFromPending(pendingAttachment);
 
     final ok =
         await ref.read(transactionControllerProvider.notifier).saveTransaction(
@@ -908,6 +903,20 @@ class AiAssistantController extends Notifier<AiAssistantState> {
         );
     createdCategoryCache[cacheKey] = created.id;
     return created.id;
+  }
+
+  List<PickedAttachment> _buildAttachmentsFromPending(
+    PickedAttachment? pendingAttachment,
+  ) {
+    if (pendingAttachment == null) return const <PickedAttachment>[];
+    return <PickedAttachment>[
+      PickedAttachment(
+        id: const Uuid().v4(),
+        name: pendingAttachment.name,
+        bytes: pendingAttachment.bytes,
+        contentType: pendingAttachment.contentType,
+      ),
+    ];
   }
 
   String? _composeNotes(AiTransactionSuggestion item) {

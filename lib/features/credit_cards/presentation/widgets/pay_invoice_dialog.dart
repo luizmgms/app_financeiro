@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../core/utils/date_formatter.dart';
 import '../../../../shared/widgets/date_time_picker_row.dart';
+import '../../../../shared/widgets/picked_attachments_field.dart';
 import '../../../accounts/application/providers/account_providers.dart';
 import '../../../profile/application/providers/profile_providers.dart';
 import '../../application/controllers/credit_card_controller.dart';
@@ -43,6 +45,7 @@ class _PayInvoiceDialogState extends ConsumerState<PayInvoiceDialog> {
   String? _selectedAccountId;
   DateTime _paymentDate = DateTime.now();
   String? _localError;
+  final List<PickedAttachment> _newAttachments = [];
 
   @override
   void initState() {
@@ -61,6 +64,7 @@ class _PayInvoiceDialogState extends ConsumerState<PayInvoiceDialog> {
           invoiceId: widget.invoice.id,
           paymentAccountId: _selectedAccountId!,
           paymentDate: _paymentDate,
+          newAttachments: _newAttachments,
         );
 
     if (!mounted) return;
@@ -192,6 +196,16 @@ class _PayInvoiceDialogState extends ConsumerState<PayInvoiceDialog> {
                 onChanged: (date) => setState(() => _paymentDate = date),
               ),
               const SizedBox(height: 12),
+              PickedAttachmentsField(
+                attachments: _newAttachments,
+                enabled: !isLoading,
+                onAdded: (picked) =>
+                    setState(() => _newAttachments.add(picked)),
+                onRemoved: (picked) =>
+                    setState(() => _newAttachments.remove(picked)),
+                onError: (msg) => setState(() => _localError = msg),
+              ),
+              const SizedBox(height: 10),
               Text(
                 'O pagamento debita o saldo da conta selecionada, quita os lançamentos desta fatura e recompõe o limite disponível do cartão sem duplicar despesas nos relatórios.',
                 style: theme.textTheme.bodySmall?.copyWith(

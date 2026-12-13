@@ -259,6 +259,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final cardIdx = store.cards.indexWhere((c) => c.id == cardId);
     final card = store.cards[cardIdx];
@@ -359,6 +360,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final cardIdx = store.cards.indexWhere((c) => c.id == cardId);
     final card = store.cards[cardIdx];
@@ -433,6 +435,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required DateTime purchaseDate,
     required DateTime firstDueDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
 
   @override
@@ -441,6 +444,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final invIdx = store.invoices.indexWhere((inv) => inv.id == invoiceId);
     final invoice = store.invoices[invIdx];

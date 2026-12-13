@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/currency_formatter.dart';
 import '../../../../shared/widgets/date_time_picker_row.dart';
+import '../../../../shared/widgets/picked_attachments_field.dart';
 import '../../application/controllers/account_controller.dart';
 import '../../application/providers/account_providers.dart';
 
@@ -38,6 +40,7 @@ class _TransferFormDialogState extends ConsumerState<TransferFormDialog> {
   String? _destinationId;
   DateTime _transferDate = DateTime.now();
   String? _localError;
+  final List<PickedAttachment> _newAttachments = [];
 
   @override
   void initState() {
@@ -83,6 +86,7 @@ class _TransferFormDialogState extends ConsumerState<TransferFormDialog> {
           transferDate: _transferDate,
           description: _descriptionController.text,
           notes: _notesController.text,
+          newAttachments: _newAttachments,
         );
 
     if (!mounted) return;
@@ -238,6 +242,16 @@ class _TransferFormDialogState extends ConsumerState<TransferFormDialog> {
                         decoration: const InputDecoration(
                           labelText: 'Observações (opcional)',
                         ),
+                      ),
+                      const SizedBox(height: 8),
+                      PickedAttachmentsField(
+                        attachments: _newAttachments,
+                        enabled: !isLoading,
+                        onAdded: (picked) =>
+                            setState(() => _newAttachments.add(picked)),
+                        onRemoved: (picked) =>
+                            setState(() => _newAttachments.remove(picked)),
+                        onError: (msg) => setState(() => _localError = msg),
                       ),
                     ],
                   ),

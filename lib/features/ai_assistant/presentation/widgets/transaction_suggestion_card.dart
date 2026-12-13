@@ -314,8 +314,7 @@ class TransactionSuggestionCard extends StatelessWidget {
             const SizedBox(height: 10),
             _AttachmentPreviewBanner(
               attachment: pendingAttachment!,
-              supportsAutoAttach: suggestion.transactionType == 'expense' ||
-                  suggestion.transactionType == 'income',
+              supportsAutoAttach: suggestion.supportsAutoAttachment,
               isConfirmed: resolution == AiSuggestionResolution.confirmed,
               canRemove: isPending && !isSaving && onRemoveAttachment != null,
               onRemove: onRemoveAttachment,
@@ -448,7 +447,7 @@ class _AttachmentPreviewBanner extends StatelessWidget {
             : 'Comprovante utilizado apenas na análise ($kb KB)')
         : (supportsAutoAttach
             ? 'Será anexado ao salvar ($kb KB)'
-            : 'Anexo automático disponível para Despesa/Receita ($kb KB)');
+            : 'Anexo automático indisponível para recorrências ($kb KB)');
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),

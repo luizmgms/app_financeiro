@@ -1,3 +1,4 @@
+import 'package:finance_control/core/services/attachment_storage_service.dart';
 import 'package:finance_control/features/accounts/application/controllers/account_controller.dart';
 import 'package:finance_control/features/accounts/application/providers/account_providers.dart';
 import 'package:finance_control/features/accounts/domain/entities/account_entity.dart';
@@ -77,6 +78,7 @@ class _FakeAccountRepository implements AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     transferCalls++;
     final source = accounts[sourceAccountId]!;

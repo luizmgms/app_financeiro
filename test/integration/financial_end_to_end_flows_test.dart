@@ -238,6 +238,7 @@ class _E2eAccountRepo implements AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final srcIdx = store.accounts.indexWhere((a) => a.id == sourceAccountId);
     final dstIdx =
@@ -381,6 +382,7 @@ class _E2eCreditCardRepo implements CreditCardRepository {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final cardIdx = store.cards.indexWhere((c) => c.id == cardId);
     final card = store.cards[cardIdx];
@@ -480,6 +482,7 @@ class _E2eCreditCardRepo implements CreditCardRepository {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final invIdx = store.invoices.indexWhere((i) => i.id == invoiceId);
     final inv = store.invoices[invIdx];

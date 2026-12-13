@@ -456,8 +456,9 @@ class _AiSuggestionEditDialogState extends State<_AiSuggestionEditDialog> {
                     ),
                   ),
                   if (widget.pendingAttachment != null &&
-                      (_transactionType == 'expense' ||
-                          _transactionType == 'income')) ...[
+                      AiTransactionSuggestion.supportsAutoAttachmentForType(
+                        _transactionType,
+                      )) ...[
                     const SizedBox(height: 10),
                     ListTile(
                       dense: true,

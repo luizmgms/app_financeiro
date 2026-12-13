@@ -142,6 +142,7 @@ class _AiTestStore {
 
   final List<TransactionEntity> createdTransactions = [];
   final List<Map<String, dynamic>> createdCardPurchases = [];
+  final List<Map<String, dynamic>> createdCardRefunds = [];
   final List<Map<String, dynamic>> paidInvoices = [];
   final List<Map<String, dynamic>> createdTransfers = [];
   final List<RecurringRuleEntity> createdRecurringRules = [];
@@ -320,12 +321,16 @@ class _FakeAccountRepo implements AccountRepository {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     store.createdTransfers.add({
       'src': sourceAccountId,
       'dst': destinationAccountId,
       'amountCents': amountCents,
       'description': description,
+      'attachmentNames': newAttachments.map((a) => a.name).toList(),
+      'attachmentContentTypes':
+          newAttachments.map((a) => a.contentType).toList(),
     });
   }
 }
@@ -437,6 +442,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     store.createdCardPurchases.add({
       'cardId': cardId,
@@ -444,6 +450,9 @@ class _FakeCreditCardRepo implements CreditCardRepository {
       'description': description,
       'totalAmountCents': totalAmountCents,
       'installmentCount': installmentCount,
+      'attachmentNames': newAttachments.map((a) => a.name).toList(),
+      'attachmentContentTypes':
+          newAttachments.map((a) => a.contentType).toList(),
     });
   }
 
@@ -456,7 +465,18 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
-  }) async {}
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
+  }) async {
+    store.createdCardRefunds.add({
+      'cardId': cardId,
+      'categoryId': categoryId,
+      'description': description,
+      'amountCents': amountCents,
+      'attachmentNames': newAttachments.map((a) => a.name).toList(),
+      'attachmentContentTypes':
+          newAttachments.map((a) => a.contentType).toList(),
+    });
+  }
   @override
   Future<void> recordAccountInstallmentPurchase({
     required String userId,
@@ -468,6 +488,7 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required DateTime purchaseDate,
     required DateTime firstDueDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {}
   @override
   Future<void> payInvoice({
@@ -475,10 +496,14 @@ class _FakeCreditCardRepo implements CreditCardRepository {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     store.paidInvoices.add({
       'invoiceId': invoiceId,
       'paymentAccountId': paymentAccountId,
+      'attachmentNames': newAttachments.map((a) => a.name).toList(),
+      'attachmentContentTypes':
+          newAttachments.map((a) => a.contentType).toList(),
     });
   }
 
@@ -1497,6 +1522,293 @@ void main() {
 
       expect(store.createdTransactions.length, 1);
       expect(store.createdTransactions.first.attachments, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    test(
+        'auto-attachment support helper includes transfer, card operations, invoice payments and excludes recurring templates',
+        () {
+      for (final supported in const [
+        'expense',
+        'income',
+        'transfer',
+        'card_purchase',
+        'card_refund',
+        'invoice_payment',
+      ]) {
+        expect(
+          AiTransactionSuggestion.supportsAutoAttachmentForType(supported),
+          isTrue,
+          reason: '$supported deve aceitar anexo automático',
+        );
+      }
+      expect(
+        AiTransactionSuggestion.supportsAutoAttachmentForType(
+          'recurring_expense',
+        ),
+        isFalse,
+      );
+      expect(
+        AiTransactionSuggestion.supportsAutoAttachmentForType(
+          'recurring_income',
+        ),
+        isFalse,
+      );
+    });
+
+    test(
+        'confirmAndSaveSuggestion attaches shared/picked receipt to transfer, card_purchase, card_refund and invoice_payment',
+        () async {
+      final store = _AiTestStore();
+      final media = _FakeMediaInputService();
+      late AiTransactionSuggestion nextSuggestion;
+      final aiRepo = _FakeAiRepository()
+        ..onAnalyzeImage = (bytes, mime) => AiChatResult(
+              quota: const AiQuotaStatus(
+                dailyLimit: 60,
+                dailyUsed: 1,
+                remainingToday: 59,
+              ),
+              message: AiMessage(
+                id: 'ai_multi_${nextSuggestion.transactionType}_${DateTime.now().microsecondsSinceEpoch}',
+                role: AiMessageRole.assistant,
+                content: 'Comprovante analisado.',
+                createdAt: DateTime(2026, 12, 12),
+                suggestion: nextSuggestion,
+              ),
+            );
+
+      final container = _createAiContainer(
+        store: store,
+        aiRepo: aiRepo,
+        mediaService: media,
+      );
+      addTearDown(() {
+        container.dispose();
+        store.dispose();
+      });
+
+      container.listen(aiAssistantControllerProvider, (_, __) {});
+      await container.read(userProfileProvider.future);
+      await container.read(categoriesStreamProvider.future);
+      await container.read(accountsStreamProvider.future);
+      await container.read(creditCardsStreamProvider.future);
+      await container.read(invoicesStreamProvider.future);
+
+      final controller = container.read(aiAssistantControllerProvider.notifier);
+
+      // 1. Transferência com PDF
+      media.nextDocument = PickedReceiptImage(
+        bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46]),
+        mimeType: 'application/pdf',
+        fileName: 'pix_proprio.pdf',
+      );
+      nextSuggestion = AiTransactionSuggestion(
+        success: true,
+        transactionType: 'transfer',
+        description: 'PIX entre contas',
+        amountCents: 15000,
+        currency: 'BRL',
+        date: DateTime(2026, 12, 12),
+        accountName: 'Conta Corrente',
+        destinationAccountName: 'Reserva Poupança',
+      );
+      await controller.pickDocumentAndAnalyze();
+      final trMsg = container.read(aiAssistantControllerProvider).messages.last;
+      expect(await controller.confirmAndSaveSuggestion(trMsg.id), isTrue);
+      expect(store.createdTransfers.length, 1);
+      expect(store.createdTransfers.single['attachmentNames'], ['pix_proprio.pdf']);
+
+      // 2. Compra no cartão com PNG
+      media.nextDocument = PickedReceiptImage(
+        bytes: Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]),
+        mimeType: 'image/png',
+        fileName: 'nota_cartao.png',
+      );
+      nextSuggestion = AiTransactionSuggestion(
+        success: true,
+        transactionType: 'card_purchase',
+        description: 'Compra Mercado',
+        amountCents: 22000,
+        currency: 'BRL',
+        date: DateTime(2026, 12, 12),
+        categorySuggestion: 'Alimentação',
+        creditCardName: 'Nubank',
+        installments: 2,
+      );
+      await controller.pickDocumentAndAnalyze();
+      final cpMsg = container.read(aiAssistantControllerProvider).messages.last;
+      expect(await controller.confirmAndSaveSuggestion(cpMsg.id), isTrue);
+      expect(store.createdCardPurchases.length, 1);
+      expect(
+        store.createdCardPurchases.single['attachmentNames'],
+        ['nota_cartao.png'],
+      );
+
+      // 3. Estorno no cartão
+      media.nextDocument = PickedReceiptImage(
+        bytes: Uint8List.fromList([0xFF, 0xD8, 0xFF]),
+        mimeType: 'image/jpeg',
+        fileName: 'estorno.jpg',
+      );
+      nextSuggestion = AiTransactionSuggestion(
+        success: true,
+        transactionType: 'card_refund',
+        description: 'Estorno Loja',
+        amountCents: 5000,
+        currency: 'BRL',
+        date: DateTime(2026, 12, 12),
+        categorySuggestion: 'Alimentação',
+        creditCardName: 'Nubank',
+      );
+      await controller.pickDocumentAndAnalyze();
+      final crMsg = container.read(aiAssistantControllerProvider).messages.last;
+      expect(await controller.confirmAndSaveSuggestion(crMsg.id), isTrue);
+      expect(store.createdCardRefunds.length, 1);
+      expect(store.createdCardRefunds.single['attachmentNames'], ['estorno.jpg']);
+
+      // 4. Pagamento de fatura com PDF
+      media.nextDocument = PickedReceiptImage(
+        bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46]),
+        mimeType: 'application/pdf',
+        fileName: 'comprovante_fatura.pdf',
+      );
+      nextSuggestion = AiTransactionSuggestion(
+        success: true,
+        transactionType: 'invoice_payment',
+        description: 'Pagamento fatura Nubank',
+        amountCents: 120000,
+        currency: 'BRL',
+        date: DateTime(2026, 12, 12),
+        accountName: 'Conta Corrente',
+        creditCardName: 'Nubank',
+      );
+      await controller.pickDocumentAndAnalyze();
+      final invMsg = container.read(aiAssistantControllerProvider).messages.last;
+      expect(await controller.confirmAndSaveSuggestion(invMsg.id), isTrue);
+      expect(store.paidInvoices.length, 1);
+      expect(
+        store.paidInvoices.single['attachmentNames'],
+        ['comprovante_fatura.pdf'],
+      );
+    });
+
+    test(
+        'SharedReceiptService supports Web PWA Share Target consumer, validates 4.5 MB limit and unsupported MIME',
+        () async {
+      final validService = SharedReceiptService(
+        isWebOverride: true,
+        isAndroidOverride: false,
+        webConsumer: () async => <Object?, Object?>{
+          'bytes': <int>[0xFF, 0xD8, 0xFF, 0xE0],
+          'mimeType': 'image/jpg',
+          'fileName': 'recibo_pwa.jpg',
+        },
+      );
+      addTearDown(validService.dispose);
+      expect(validService.isSupported, isTrue);
+
+      final valid = await validService.consumeInitialSharedReceipt();
+      expect(valid, isNotNull);
+      expect(valid!.hasValidDocument, isTrue);
+      expect(valid.mimeType, 'image/jpeg');
+      expect(valid.fileName, 'recibo_pwa.jpg');
+
+      final oversized = SharedReceiptPayload.fromMap({
+        'bytes': Uint8List(SharedReceiptPayload.maxSharedReceiptBytes + 1),
+        'mimeType': 'application/pdf',
+        'fileName': 'gigante.pdf',
+      });
+      expect(oversized.hasValidDocument, isFalse);
+      expect(oversized.errorMessage, contains('4,5 MB'));
+
+      final unsupported = SharedReceiptPayload.fromMap({
+        'bytes': Uint8List.fromList([1, 2, 3, 4]),
+        'mimeType': 'text/plain',
+        'fileName': 'notas.txt',
+      });
+      expect(unsupported.hasValidDocument, isFalse);
+      expect(unsupported.errorMessage, contains('Formato não suportado'));
+    });
+
+    testWidgets(
+        'AiAssistantPage displays auto-attach banner for transfer, card_purchase and invoice_payment suggestions',
+        (tester) async {
+      final store = _AiTestStore();
+      final media = _FakeMediaInputService();
+      final aiRepo = _FakeAiRepository()
+        ..onAnalyzeImage = (bytes, mime) => AiChatResult(
+              quota: const AiQuotaStatus(
+                dailyLimit: 60,
+                dailyUsed: 1,
+                remainingToday: 59,
+              ),
+              message: AiMessage(
+                id: 'pwa_inv_msg',
+                role: AiMessageRole.assistant,
+                content: 'Identifiquei pagamento de fatura.',
+                createdAt: DateTime(2026, 12, 12),
+                suggestion: AiTransactionSuggestion(
+                  success: true,
+                  transactionType: 'invoice_payment',
+                  description: 'Fatura Nubank',
+                  amountCents: 120000,
+                  currency: 'BRL',
+                  date: DateTime(2026, 12, 12),
+                  accountName: 'Conta Corrente',
+                  creditCardName: 'Nubank',
+                ),
+              ),
+            );
+
+      final container = _createAiContainer(
+        store: store,
+        aiRepo: aiRepo,
+        mediaService: media,
+      );
+      container.read(pendingSharedReceiptProvider.notifier).state =
+          SharedReceiptPayload(
+        bytes: Uint8List.fromList([0x25, 0x50, 0x44, 0x46]),
+        mimeType: 'application/pdf',
+        fileName: 'fatura_web_pwa.pdf',
+      );
+      await container.read(userProfileProvider.future);
+      await container.read(categoriesStreamProvider.future);
+      await container.read(accountsStreamProvider.future);
+      await container.read(creditCardsStreamProvider.future);
+      await container.read(invoicesStreamProvider.future);
+
+      addTearDown(() async {
+        await tester.binding.setSurfaceSize(null);
+        container.dispose();
+        store.dispose();
+      });
+
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const AiAssistantPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Fatura Nubank'), findsOneWidget);
+      expect(find.text('fatura_web_pwa.pdf'), findsWidgets);
+      expect(find.textContaining('Será anexado ao salvar'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Confirmar e salvar'));
+      await tester.tap(find.text('Confirmar e salvar'));
+      await tester.pumpAndSettle();
+
+      expect(store.paidInvoices.length, 1);
+      expect(
+        store.paidInvoices.single['attachmentNames'],
+        ['fatura_web_pwa.pdf'],
+      );
       expect(tester.takeException(), isNull);
     });
   });

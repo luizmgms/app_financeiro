@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:uuid/uuid.dart';
 import '../../../../core/constants/firestore_collections.dart';
 import '../../../../core/errors/failures.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/utils/firestore_utils.dart';
 import '../../../transactions/data/models/transaction_model.dart';
 import '../../../transactions/domain/entities/transaction_entity.dart';
@@ -12,11 +13,15 @@ import '../models/account_model.dart';
 class AccountRemoteDatasource {
   AccountRemoteDatasource({
     FirebaseFirestore? firestore,
+    AttachmentStorageService? attachmentStorage,
     Uuid? uuid,
   })  : _firestore = firestore,
+        _attachmentStorage =
+            attachmentStorage ?? FirebaseAttachmentStorageService(),
         _uuid = uuid ?? const Uuid();
 
   final FirebaseFirestore? _firestore;
+  final AttachmentStorageService _attachmentStorage;
   final Uuid _uuid;
 
   FirebaseFirestore get _db => _firestore ?? FirebaseFirestore.instance;
@@ -127,6 +132,7 @@ class AccountRemoteDatasource {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     if (sourceAccountId == destinationAccountId) {
       throw const ValidationFailure(
@@ -143,80 +149,92 @@ class AccountRemoteDatasource {
     final destRef = _accountsCollection(userId).doc(destinationAccountId);
     final outTxRef = _transactionsCollection(userId).doc();
     final inTxRef = _transactionsCollection(userId).doc();
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
+      userId: userId,
+      transactionId: outTxRef.id,
+      files: newAttachments,
+    );
 
-    await _db.runTransaction((tx) async {
-      final sourceSnap = await tx.get(sourceRef);
-      final destSnap = await tx.get(destRef);
+    try {
+      await _db.runTransaction((tx) async {
+        final sourceSnap = await tx.get(sourceRef);
+        final destSnap = await tx.get(destRef);
 
-      if (!sourceSnap.exists || !destSnap.exists) {
-        throw const ValidationFailure(
-          'Conta de origem ou destino não encontrada.',
+        if (!sourceSnap.exists || !destSnap.exists) {
+          throw const ValidationFailure(
+            'Conta de origem ou destino não encontrada.',
+          );
+        }
+
+        final sourceAccount = AccountModel.fromFirestore(sourceSnap);
+        final destAccount = AccountModel.fromFirestore(destSnap);
+
+        if (!sourceAccount.isActive || !destAccount.isActive) {
+          throw const ValidationFailure(
+            'Apenas contas ativas podem participar de transferências.',
+          );
+        }
+
+        final now = DateTime.now();
+        final transferGroupId = _uuid.v4();
+        final trimmedDescription = description.trim();
+        final outDescription = trimmedDescription.isNotEmpty
+            ? trimmedDescription
+            : 'Transferência para ${destAccount.name}';
+        final inDescription = trimmedDescription.isNotEmpty
+            ? trimmedDescription
+            : 'Transferência de ${sourceAccount.name}';
+
+        final outflowTx = TransactionEntity(
+          id: outTxRef.id,
+          kind: TransactionKind.transfer,
+          description: outDescription,
+          amountCents: amountCents,
+          accountId: sourceAccount.id,
+          destinationAccountId: destAccount.id,
+          transferGroupId: transferGroupId,
+          transferDirection: TransferDirection.outflow,
+          competencyDate: transferDate,
+          paymentDate: transferDate,
+          status: TransactionStatus.completed,
+          notes: notes,
+          attachments: uploaded,
+          createdAt: now,
+          updatedAt: now,
         );
-      }
 
-      final sourceAccount = AccountModel.fromFirestore(sourceSnap);
-      final destAccount = AccountModel.fromFirestore(destSnap);
-
-      if (!sourceAccount.isActive || !destAccount.isActive) {
-        throw const ValidationFailure(
-          'Apenas contas ativas podem participar de transferências.',
+        final inflowTx = TransactionEntity(
+          id: inTxRef.id,
+          kind: TransactionKind.transfer,
+          description: inDescription,
+          amountCents: amountCents,
+          accountId: destAccount.id,
+          destinationAccountId: sourceAccount.id,
+          transferGroupId: transferGroupId,
+          transferDirection: TransferDirection.inflow,
+          competencyDate: transferDate,
+          paymentDate: transferDate,
+          status: TransactionStatus.completed,
+          notes: notes,
+          attachments: uploaded,
+          createdAt: now,
+          updatedAt: now,
         );
-      }
 
-      final now = DateTime.now();
-      final transferGroupId = _uuid.v4();
-      final trimmedDescription = description.trim();
-      final outDescription = trimmedDescription.isNotEmpty
-          ? trimmedDescription
-          : 'Transferência para ${destAccount.name}';
-      final inDescription = trimmedDescription.isNotEmpty
-          ? trimmedDescription
-          : 'Transferência de ${sourceAccount.name}';
-
-      final outflowTx = TransactionEntity(
-        id: outTxRef.id,
-        kind: TransactionKind.transfer,
-        description: outDescription,
-        amountCents: amountCents,
-        accountId: sourceAccount.id,
-        destinationAccountId: destAccount.id,
-        transferGroupId: transferGroupId,
-        transferDirection: TransferDirection.outflow,
-        competencyDate: transferDate,
-        paymentDate: transferDate,
-        status: TransactionStatus.completed,
-        notes: notes,
-        createdAt: now,
-        updatedAt: now,
-      );
-
-      final inflowTx = TransactionEntity(
-        id: inTxRef.id,
-        kind: TransactionKind.transfer,
-        description: inDescription,
-        amountCents: amountCents,
-        accountId: destAccount.id,
-        destinationAccountId: sourceAccount.id,
-        transferGroupId: transferGroupId,
-        transferDirection: TransferDirection.inflow,
-        competencyDate: transferDate,
-        paymentDate: transferDate,
-        status: TransactionStatus.completed,
-        notes: notes,
-        createdAt: now,
-        updatedAt: now,
-      );
-
-      tx.set(outTxRef, TransactionModel.toFirestore(outflowTx));
-      tx.set(inTxRef, TransactionModel.toFirestore(inflowTx));
-      tx.update(sourceRef, <String, dynamic>{
-        'currentBalanceCents': sourceAccount.currentBalanceCents - amountCents,
-        'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        tx.set(outTxRef, TransactionModel.toFirestore(outflowTx));
+        tx.set(inTxRef, TransactionModel.toFirestore(inflowTx));
+        tx.update(sourceRef, <String, dynamic>{
+          'currentBalanceCents': sourceAccount.currentBalanceCents - amountCents,
+          'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        });
+        tx.update(destRef, <String, dynamic>{
+          'currentBalanceCents': destAccount.currentBalanceCents + amountCents,
+          'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        });
       });
-      tx.update(destRef, <String, dynamic>{
-        'currentBalanceCents': destAccount.currentBalanceCents + amountCents,
-        'updatedAt': FirestoreUtils.toMillisTimestamp(now),
-      });
-    });
+    } catch (_) {
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
+      rethrow;
+    }
   }
 }

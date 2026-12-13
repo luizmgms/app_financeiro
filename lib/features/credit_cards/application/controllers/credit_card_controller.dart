@@ -2,6 +2,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../authentication/application/providers/auth_providers.dart';
 import '../../domain/entities/credit_card_entity.dart';
 import '../providers/credit_card_providers.dart';
@@ -200,6 +201,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
     required DateTime purchaseDate,
     int totalInstallments = 1,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final user = ref.read(currentAuthUserProvider);
     if (user == null) {
@@ -245,6 +247,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
             purchaseDate: purchaseDate,
             installmentCount: totalInstallments,
             notes: notes,
+            newAttachments: newAttachments,
           );
       state = CreditCardActionState(
         successMessage: totalInstallments > 1
@@ -273,6 +276,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final user = ref.read(currentAuthUserProvider);
     if (user == null) {
@@ -311,6 +315,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
             amountCents: amountCents,
             refundDate: refundDate,
             notes: notes,
+            newAttachments: newAttachments,
           );
       state = const CreditCardActionState(
         successMessage:
@@ -339,6 +344,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
     required DateTime purchaseDate,
     required int totalInstallments,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final user = ref.read(currentAuthUserProvider);
     if (user == null) {
@@ -387,6 +393,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
             firstDueDate: purchaseDate,
             installmentCount: totalInstallments,
             notes: notes,
+            newAttachments: newAttachments,
           );
       state = CreditCardActionState(
         successMessage:
@@ -411,6 +418,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final user = ref.read(currentAuthUserProvider);
     if (user == null) {
@@ -433,6 +441,7 @@ class CreditCardController extends Notifier<CreditCardActionState> {
             invoiceId: invoiceId,
             paymentAccountId: paymentAccountId,
             paymentDate: paymentDate,
+            newAttachments: newAttachments,
           );
       state = const CreditCardActionState(
         successMessage: 'Fatura paga com sucesso e limite recomposto.',

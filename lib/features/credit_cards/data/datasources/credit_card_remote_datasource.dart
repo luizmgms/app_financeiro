@@ -3,11 +3,13 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import '../../../../core/constants/firestore_collections.dart';
 import '../../../../core/errors/failures.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/utils/firestore_utils.dart';
 import '../../../accounts/data/models/account_model.dart';
 import '../../../installments/data/models/installment_plan_model.dart';
 import '../../../installments/domain/entities/installment_plan_entity.dart';
 import '../../../transactions/data/models/transaction_model.dart';
+import '../../../transactions/domain/entities/transaction_attachment.dart';
 import '../../../transactions/domain/entities/transaction_entity.dart';
 import '../../domain/entities/credit_card_entity.dart';
 import '../../domain/entities/invoice_entity.dart';
@@ -17,10 +19,15 @@ import '../models/invoice_model.dart';
 
 /// Fonte de dados Firestore para Cartões de Crédito, Faturas e Parcelamentos.
 class CreditCardRemoteDatasource {
-  CreditCardRemoteDatasource({FirebaseFirestore? firestore})
-      : _firestore = firestore;
+  CreditCardRemoteDatasource({
+    FirebaseFirestore? firestore,
+    AttachmentStorageService? attachmentStorage,
+  })  : _firestore = firestore,
+        _attachmentStorage =
+            attachmentStorage ?? FirebaseAttachmentStorageService();
 
   final FirebaseFirestore? _firestore;
+  final AttachmentStorageService _attachmentStorage;
 
   FirebaseFirestore get _db => _firestore ?? FirebaseFirestore.instance;
 
@@ -178,6 +185,7 @@ class CreditCardRemoteDatasource {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final trimmedDesc = description.trim();
     if (trimmedDesc.isEmpty) {
@@ -195,141 +203,158 @@ class CreditCardRemoteDatasource {
     final cardRef = _cardsCollection(userId).doc(cardId);
     final planRef =
         installmentCount > 1 ? _installmentsCollection(userId).doc() : null;
+    final firstTxRef = _transactionsCollection(userId).doc();
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
+      userId: userId,
+      transactionId: firstTxRef.id,
+      files: newAttachments,
+    );
 
-    await _db.runTransaction((tx) async {
-      // Fase 1: Leituras
-      final cardSnap = await tx.get(cardRef);
-      if (!cardSnap.exists) {
-        throw const ValidationFailure('Cartão selecionado não encontrado.');
-      }
-      final card = CreditCardModel.fromFirestore(cardSnap);
-      if (!card.isActive) {
-        throw const ValidationFailure(
-          'Apenas cartões ativos podem registrar novas compras.',
-        );
-      }
-
-      final schedule = CreditCardCycleCalculator.buildCardInstallmentSchedule(
-        cardId: card.id,
-        totalAmountCents: totalAmountCents,
-        installmentCount: installmentCount,
-        purchaseDate: purchaseDate,
-        closingDay: card.closingDay,
-        dueDay: card.dueDay,
-      );
-
-      final invoiceRefs = <String, DocumentReference<Map<String, dynamic>>>{};
-      final invoiceSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
-      for (final slice in schedule) {
-        final target = slice.invoiceTarget!;
-        if (!invoiceRefs.containsKey(target.invoiceId)) {
-          final ref = _invoicesCollection(userId).doc(target.invoiceId);
-          invoiceRefs[target.invoiceId] = ref;
-          invoiceSnaps[target.invoiceId] = await tx.get(ref);
+    try {
+      await _db.runTransaction((tx) async {
+        // Fase 1: Leituras
+        final cardSnap = await tx.get(cardRef);
+        if (!cardSnap.exists) {
+          throw const ValidationFailure('Cartão selecionado não encontrado.');
         }
-      }
+        final card = CreditCardModel.fromFirestore(cardSnap);
+        if (!card.isActive) {
+          throw const ValidationFailure(
+            'Apenas cartões ativos podem registrar novas compras.',
+          );
+        }
 
-      // Fase 2: Escritas
-      final now = DateTime.now();
-      if (planRef != null) {
-        final firstSlice = schedule.first;
-        final plan = InstallmentPlanEntity(
-          id: planRef.id,
-          description: trimmedDesc,
+        final schedule = CreditCardCycleCalculator.buildCardInstallmentSchedule(
+          cardId: card.id,
           totalAmountCents: totalAmountCents,
           installmentCount: installmentCount,
-          firstCompetencyDate: firstSlice.competencyDate,
-          firstDueDate: firstSlice.dueDate,
-          cardId: card.id,
-          categoryId: categoryId,
-          notes: notes,
-          status: InstallmentPlanStatus.active,
-          createdAt: now,
-          updatedAt: now,
-        );
-        tx.set(planRef, InstallmentPlanModel.toFirestore(plan));
-      }
-
-      final addedByInvoice = <String, int>{};
-      final targetByInvoice = <String, InvoiceCycleTarget>{};
-
-      for (final slice in schedule) {
-        final target = slice.invoiceTarget!;
-        final txRef = _transactionsCollection(userId).doc();
-        final sliceDesc = installmentCount > 1
-            ? '$trimmedDesc (${slice.installmentNumber}/$installmentCount)'
-            : trimmedDesc;
-
-        final purchaseTx = TransactionEntity(
-          id: txRef.id,
-          kind: TransactionKind.cardPurchase,
-          description: sliceDesc,
-          amountCents: slice.amountCents,
-          categoryId: categoryId,
-          cardId: card.id,
-          invoiceId: target.invoiceId,
-          installmentPlanId: planRef?.id,
-          installmentNumber: slice.installmentNumber,
-          totalInstallments: installmentCount,
-          competencyDate: slice.competencyDate,
-          dueDate: slice.dueDate,
-          status: TransactionStatus.pending,
-          notes: notes,
-          createdAt: now,
-          updatedAt: now,
+          purchaseDate: purchaseDate,
+          closingDay: card.closingDay,
+          dueDay: card.dueDay,
         );
 
-        tx.set(txRef, TransactionModel.toFirestore(purchaseTx));
-        addedByInvoice[target.invoiceId] =
-            (addedByInvoice[target.invoiceId] ?? 0) + slice.amountCents;
-        targetByInvoice[target.invoiceId] = target;
-      }
+        final invoiceRefs =
+            <String, DocumentReference<Map<String, dynamic>>>{};
+        final invoiceSnaps = <String, DocumentSnapshot<Map<String, dynamic>>>{};
+        for (final slice in schedule) {
+          final target = slice.invoiceTarget!;
+          if (!invoiceRefs.containsKey(target.invoiceId)) {
+            final ref = _invoicesCollection(userId).doc(target.invoiceId);
+            invoiceRefs[target.invoiceId] = ref;
+            invoiceSnaps[target.invoiceId] = await tx.get(ref);
+          }
+        }
 
-      for (final entry in addedByInvoice.entries) {
-        final invoiceId = entry.key;
-        final addedCents = entry.value;
-        final target = targetByInvoice[invoiceId]!;
-        final invRef = invoiceRefs[invoiceId]!;
-        final invSnap = invoiceSnaps[invoiceId]!;
-
-        if (invSnap.exists) {
-          final existingInv = InvoiceModel.fromFirestore(invSnap);
-          final newTotal = existingInv.totalAmountCents + addedCents;
-          final nextStatus = existingInv.paidAmountCents >= newTotal
-              ? InvoiceStatus.paid
-              : InvoiceStatus.open;
-          final updatedInv = existingInv.copyWith(
-            totalAmountCents: newTotal,
-            status: nextStatus,
-            updatedAt: now,
-          );
-          tx.update(
-            invRef,
-            FirestoreUtils.withoutCreatedAt(InvoiceModel.toFirestore(updatedInv)),
-          );
-        } else {
-          final createdInv = InvoiceEntity(
-            id: invoiceId,
+        // Fase 2: Escritas
+        final now = DateTime.now();
+        if (planRef != null) {
+          final firstSlice = schedule.first;
+          final plan = InstallmentPlanEntity(
+            id: planRef.id,
+            description: trimmedDesc,
+            totalAmountCents: totalAmountCents,
+            installmentCount: installmentCount,
+            firstCompetencyDate: firstSlice.competencyDate,
+            firstDueDate: firstSlice.dueDate,
             cardId: card.id,
-            referenceYear: target.referenceYear,
-            referenceMonth: target.referenceMonth,
-            closingDate: target.closingDate,
-            dueDate: target.dueDate,
-            totalAmountCents: addedCents,
-            paidAmountCents: 0,
-            status: InvoiceStatus.open,
+            categoryId: categoryId,
+            notes: notes,
+            status: InstallmentPlanStatus.active,
             createdAt: now,
             updatedAt: now,
           );
-          tx.set(invRef, InvoiceModel.toFirestore(createdInv));
+          tx.set(planRef, InstallmentPlanModel.toFirestore(plan));
         }
-      }
 
-      tx.update(cardRef, <String, dynamic>{
-        'usedLimitCents': card.usedLimitCents + totalAmountCents,
-        'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        final addedByInvoice = <String, int>{};
+        final targetByInvoice = <String, InvoiceCycleTarget>{};
+
+        for (var i = 0; i < schedule.length; i++) {
+          final slice = schedule[i];
+          final target = slice.invoiceTarget!;
+          final txRef =
+              i == 0 ? firstTxRef : _transactionsCollection(userId).doc();
+          final sliceDesc = installmentCount > 1
+              ? '$trimmedDesc (${slice.installmentNumber}/$installmentCount)'
+              : trimmedDesc;
+
+          final purchaseTx = TransactionEntity(
+            id: txRef.id,
+            kind: TransactionKind.cardPurchase,
+            description: sliceDesc,
+            amountCents: slice.amountCents,
+            categoryId: categoryId,
+            cardId: card.id,
+            invoiceId: target.invoiceId,
+            installmentPlanId: planRef?.id,
+            installmentNumber: slice.installmentNumber,
+            totalInstallments: installmentCount,
+            competencyDate: slice.competencyDate,
+            dueDate: slice.dueDate,
+            status: TransactionStatus.pending,
+            notes: notes,
+            attachments: uploaded,
+            createdAt: now,
+            updatedAt: now,
+          );
+
+          tx.set(txRef, TransactionModel.toFirestore(purchaseTx));
+          addedByInvoice[target.invoiceId] =
+              (addedByInvoice[target.invoiceId] ?? 0) + slice.amountCents;
+          targetByInvoice[target.invoiceId] = target;
+        }
+
+        for (final entry in addedByInvoice.entries) {
+          final invoiceId = entry.key;
+          final addedCents = entry.value;
+          final target = targetByInvoice[invoiceId]!;
+          final invRef = invoiceRefs[invoiceId]!;
+          final invSnap = invoiceSnaps[invoiceId]!;
+
+          if (invSnap.exists) {
+            final existingInv = InvoiceModel.fromFirestore(invSnap);
+            final newTotal = existingInv.totalAmountCents + addedCents;
+            final nextStatus = existingInv.paidAmountCents >= newTotal
+                ? InvoiceStatus.paid
+                : InvoiceStatus.open;
+            final updatedInv = existingInv.copyWith(
+              totalAmountCents: newTotal,
+              status: nextStatus,
+              updatedAt: now,
+            );
+            tx.update(
+              invRef,
+              FirestoreUtils.withoutCreatedAt(
+                InvoiceModel.toFirestore(updatedInv),
+              ),
+            );
+          } else {
+            final createdInv = InvoiceEntity(
+              id: invoiceId,
+              cardId: card.id,
+              referenceYear: target.referenceYear,
+              referenceMonth: target.referenceMonth,
+              closingDate: target.closingDate,
+              dueDate: target.dueDate,
+              totalAmountCents: addedCents,
+              paidAmountCents: 0,
+              status: InvoiceStatus.open,
+              createdAt: now,
+              updatedAt: now,
+            );
+            tx.set(invRef, InvoiceModel.toFirestore(createdInv));
+          }
+        }
+
+        tx.update(cardRef, <String, dynamic>{
+          'usedLimitCents': card.usedLimitCents + totalAmountCents,
+          'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        });
       });
-    });
+    } catch (_) {
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
+      rethrow;
+    }
   }
 
   Future<void> recordCardStandaloneRefund({
@@ -340,6 +365,7 @@ class CreditCardRemoteDatasource {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final trimmedDesc = description.trim();
     if (trimmedDesc.isEmpty) {
@@ -351,93 +377,104 @@ class CreditCardRemoteDatasource {
 
     final cardRef = _cardsCollection(userId).doc(cardId);
     final txRef = _transactionsCollection(userId).doc();
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
+      userId: userId,
+      transactionId: txRef.id,
+      files: newAttachments,
+    );
 
-    await _db.runTransaction((tx) async {
-      final cardSnap = await tx.get(cardRef);
-      if (!cardSnap.exists) {
-        throw const ValidationFailure('Cartão selecionado não encontrado.');
-      }
-      final card = CreditCardModel.fromFirestore(cardSnap);
-      if (!card.isActive) {
-        throw const ValidationFailure(
-          'Apenas cartões ativos podem registrar novos estornos.',
-        );
-      }
+    try {
+      await _db.runTransaction((tx) async {
+        final cardSnap = await tx.get(cardRef);
+        if (!cardSnap.exists) {
+          throw const ValidationFailure('Cartão selecionado não encontrado.');
+        }
+        final card = CreditCardModel.fromFirestore(cardSnap);
+        if (!card.isActive) {
+          throw const ValidationFailure(
+            'Apenas cartões ativos podem registrar novos estornos.',
+          );
+        }
 
-      var target = CreditCardCycleCalculator.resolveInvoiceForPurchase(
-        cardId: card.id,
-        purchaseDate: refundDate,
-        closingDay: card.closingDay,
-        dueDay: card.dueDay,
-      );
-      var invRef = _invoicesCollection(userId).doc(target.invoiceId);
-      var invSnap = await tx.get(invRef);
-
-      if (invSnap.exists &&
-          InvoiceModel.fromFirestore(invSnap).status == InvoiceStatus.paid) {
-        target = CreditCardCycleCalculator.resolveInvoiceForPurchase(
+        var target = CreditCardCycleCalculator.resolveInvoiceForPurchase(
           cardId: card.id,
           purchaseDate: refundDate,
           closingDay: card.closingDay,
           dueDay: card.dueDay,
-          installmentOffset: 1,
         );
-        invRef = _invoicesCollection(userId).doc(target.invoiceId);
-        invSnap = await tx.get(invRef);
-      }
+        var invRef = _invoicesCollection(userId).doc(target.invoiceId);
+        var invSnap = await tx.get(invRef);
 
-      final now = DateTime.now();
-      final refundTx = TransactionEntity(
-        id: txRef.id,
-        kind: TransactionKind.cardRefund,
-        description: trimmedDesc,
-        amountCents: amountCents,
-        categoryId: categoryId,
-        cardId: card.id,
-        invoiceId: target.invoiceId,
-        competencyDate: refundDate,
-        dueDate: target.dueDate,
-        status: TransactionStatus.pending,
-        notes: notes,
-        createdAt: now,
-        updatedAt: now,
-      );
-      tx.set(txRef, TransactionModel.toFirestore(refundTx));
+        if (invSnap.exists &&
+            InvoiceModel.fromFirestore(invSnap).status == InvoiceStatus.paid) {
+          target = CreditCardCycleCalculator.resolveInvoiceForPurchase(
+            cardId: card.id,
+            purchaseDate: refundDate,
+            closingDay: card.closingDay,
+            dueDay: card.dueDay,
+            installmentOffset: 1,
+          );
+          invRef = _invoicesCollection(userId).doc(target.invoiceId);
+          invSnap = await tx.get(invRef);
+        }
 
-      if (invSnap.exists) {
-        final existingInv = InvoiceModel.fromFirestore(invSnap);
-        final nextTotal =
-            math.max(0, existingInv.totalAmountCents - amountCents);
-        final updatedInv = existingInv.copyWith(
-          totalAmountCents: nextTotal,
-          updatedAt: now,
-        );
-        tx.update(
-          invRef,
-          FirestoreUtils.withoutCreatedAt(InvoiceModel.toFirestore(updatedInv)),
-        );
-      } else {
-        final createdInv = InvoiceEntity(
-          id: target.invoiceId,
+        final now = DateTime.now();
+        final refundTx = TransactionEntity(
+          id: txRef.id,
+          kind: TransactionKind.cardRefund,
+          description: trimmedDesc,
+          amountCents: amountCents,
+          categoryId: categoryId,
           cardId: card.id,
-          referenceYear: target.referenceYear,
-          referenceMonth: target.referenceMonth,
-          closingDate: target.closingDate,
+          invoiceId: target.invoiceId,
+          competencyDate: refundDate,
           dueDate: target.dueDate,
-          totalAmountCents: 0,
-          paidAmountCents: 0,
-          status: InvoiceStatus.open,
+          status: TransactionStatus.pending,
+          notes: notes,
+          attachments: uploaded,
           createdAt: now,
           updatedAt: now,
         );
-        tx.set(invRef, InvoiceModel.toFirestore(createdInv));
-      }
+        tx.set(txRef, TransactionModel.toFirestore(refundTx));
 
-      tx.update(cardRef, <String, dynamic>{
-        'usedLimitCents': math.max(0, card.usedLimitCents - amountCents),
-        'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        if (invSnap.exists) {
+          final existingInv = InvoiceModel.fromFirestore(invSnap);
+          final nextTotal =
+              math.max(0, existingInv.totalAmountCents - amountCents);
+          final updatedInv = existingInv.copyWith(
+            totalAmountCents: nextTotal,
+            updatedAt: now,
+          );
+          tx.update(
+            invRef,
+            FirestoreUtils.withoutCreatedAt(InvoiceModel.toFirestore(updatedInv)),
+          );
+        } else {
+          final createdInv = InvoiceEntity(
+            id: target.invoiceId,
+            cardId: card.id,
+            referenceYear: target.referenceYear,
+            referenceMonth: target.referenceMonth,
+            closingDate: target.closingDate,
+            dueDate: target.dueDate,
+            totalAmountCents: 0,
+            paidAmountCents: 0,
+            status: InvoiceStatus.open,
+            createdAt: now,
+            updatedAt: now,
+          );
+          tx.set(invRef, InvoiceModel.toFirestore(createdInv));
+        }
+
+        tx.update(cardRef, <String, dynamic>{
+          'usedLimitCents': math.max(0, card.usedLimitCents - amountCents),
+          'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        });
       });
-    });
+    } catch (_) {
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
+      rethrow;
+    }
   }
 
   Future<void> recordAccountInstallmentPurchase({
@@ -450,6 +487,7 @@ class CreditCardRemoteDatasource {
     required DateTime purchaseDate,
     required DateTime firstDueDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final trimmedDesc = description.trim();
     if (trimmedDesc.isEmpty) {
@@ -466,67 +504,81 @@ class CreditCardRemoteDatasource {
 
     final accountRef = _accountsCollection(userId).doc(accountId);
     final planRef = _installmentsCollection(userId).doc();
+    final firstTxRef = _transactionsCollection(userId).doc();
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
+      userId: userId,
+      transactionId: firstTxRef.id,
+      files: newAttachments,
+    );
 
-    await _db.runTransaction((tx) async {
-      final accountSnap = await tx.get(accountRef);
-      if (!accountSnap.exists) {
-        throw const ValidationFailure('Conta selecionada não encontrada.');
-      }
-      final account = AccountModel.fromFirestore(accountSnap);
-      if (!account.isActive) {
-        throw const ValidationFailure(
-          'Selecione uma conta ativa para o parcelamento.',
+    try {
+      await _db.runTransaction((tx) async {
+        final accountSnap = await tx.get(accountRef);
+        if (!accountSnap.exists) {
+          throw const ValidationFailure('Conta selecionada não encontrada.');
+        }
+        final account = AccountModel.fromFirestore(accountSnap);
+        if (!account.isActive) {
+          throw const ValidationFailure(
+            'Selecione uma conta ativa para o parcelamento.',
+          );
+        }
+
+        final schedule =
+            CreditCardCycleCalculator.buildAccountInstallmentSchedule(
+          totalAmountCents: totalAmountCents,
+          installmentCount: installmentCount,
+          purchaseDate: purchaseDate,
+          firstDueDate: firstDueDate,
         );
-      }
 
-      final schedule =
-          CreditCardCycleCalculator.buildAccountInstallmentSchedule(
-        totalAmountCents: totalAmountCents,
-        installmentCount: installmentCount,
-        purchaseDate: purchaseDate,
-        firstDueDate: firstDueDate,
-      );
-
-      final now = DateTime.now();
-      final plan = InstallmentPlanEntity(
-        id: planRef.id,
-        description: trimmedDesc,
-        totalAmountCents: totalAmountCents,
-        installmentCount: installmentCount,
-        firstCompetencyDate: schedule.first.competencyDate,
-        firstDueDate: schedule.first.dueDate,
-        accountId: account.id,
-        categoryId: categoryId,
-        notes: notes,
-        status: InstallmentPlanStatus.active,
-        createdAt: now,
-        updatedAt: now,
-      );
-      tx.set(planRef, InstallmentPlanModel.toFirestore(plan));
-
-      for (final slice in schedule) {
-        final txRef = _transactionsCollection(userId).doc();
-        final installmentTx = TransactionEntity(
-          id: txRef.id,
-          kind: TransactionKind.expense,
-          description:
-              '$trimmedDesc (${slice.installmentNumber}/$installmentCount)',
-          amountCents: slice.amountCents,
-          categoryId: categoryId,
+        final now = DateTime.now();
+        final plan = InstallmentPlanEntity(
+          id: planRef.id,
+          description: trimmedDesc,
+          totalAmountCents: totalAmountCents,
+          installmentCount: installmentCount,
+          firstCompetencyDate: schedule.first.competencyDate,
+          firstDueDate: schedule.first.dueDate,
           accountId: account.id,
-          installmentPlanId: planRef.id,
-          installmentNumber: slice.installmentNumber,
-          totalInstallments: installmentCount,
-          competencyDate: slice.competencyDate,
-          dueDate: slice.dueDate,
-          status: TransactionStatus.pending,
+          categoryId: categoryId,
           notes: notes,
+          status: InstallmentPlanStatus.active,
           createdAt: now,
           updatedAt: now,
         );
-        tx.set(txRef, TransactionModel.toFirestore(installmentTx));
-      }
-    });
+        tx.set(planRef, InstallmentPlanModel.toFirestore(plan));
+
+        for (var i = 0; i < schedule.length; i++) {
+          final slice = schedule[i];
+          final txRef =
+              i == 0 ? firstTxRef : _transactionsCollection(userId).doc();
+          final installmentTx = TransactionEntity(
+            id: txRef.id,
+            kind: TransactionKind.expense,
+            description:
+                '$trimmedDesc (${slice.installmentNumber}/$installmentCount)',
+            amountCents: slice.amountCents,
+            categoryId: categoryId,
+            accountId: account.id,
+            installmentPlanId: planRef.id,
+            installmentNumber: slice.installmentNumber,
+            totalInstallments: installmentCount,
+            competencyDate: slice.competencyDate,
+            dueDate: slice.dueDate,
+            status: TransactionStatus.pending,
+            notes: notes,
+            attachments: uploaded,
+            createdAt: now,
+            updatedAt: now,
+          );
+          tx.set(txRef, TransactionModel.toFirestore(installmentTx));
+        }
+      });
+    } catch (_) {
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
+      rethrow;
+    }
   }
 
   Future<void> payInvoice({
@@ -534,6 +586,7 @@ class CreditCardRemoteDatasource {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final invoicePurchasesQuery = await _transactionsCollection(userId)
         .where('invoiceId', isEqualTo: invoiceId)
@@ -542,100 +595,114 @@ class CreditCardRemoteDatasource {
     final invRef = _invoicesCollection(userId).doc(invoiceId);
     final accRef = _accountsCollection(userId).doc(paymentAccountId);
     final paymentTxRef = _transactionsCollection(userId).doc();
+    final uploaded = await _attachmentStorage.uploadTransactionAttachments(
+      userId: userId,
+      transactionId: paymentTxRef.id,
+      files: newAttachments,
+    );
 
-    await _db.runTransaction((tx) async {
-      // Fase 1: Leituras
-      final invSnap = await tx.get(invRef);
-      if (!invSnap.exists) {
-        throw const ValidationFailure('Fatura não encontrada.');
-      }
-      final invoice = InvoiceModel.fromFirestore(invSnap);
-      final remainingCents = invoice.remainingAmountCents;
-      if (remainingCents <= 0 || invoice.status == InvoiceStatus.paid) {
-        throw const ValidationFailure('Esta fatura já está quitada.');
-      }
+    try {
+      await _db.runTransaction((tx) async {
+        // Fase 1: Leituras
+        final invSnap = await tx.get(invRef);
+        if (!invSnap.exists) {
+          throw const ValidationFailure('Fatura não encontrada.');
+        }
+        final invoice = InvoiceModel.fromFirestore(invSnap);
+        final remainingCents = invoice.remainingAmountCents;
+        if (remainingCents <= 0 || invoice.status == InvoiceStatus.paid) {
+          throw const ValidationFailure('Esta fatura já está quitada.');
+        }
 
-      final cardRef = _cardsCollection(userId).doc(invoice.cardId);
-      final cardSnap = await tx.get(cardRef);
-      if (!cardSnap.exists) {
-        throw const ValidationFailure('Cartão da fatura não encontrado.');
-      }
-      final card = CreditCardModel.fromFirestore(cardSnap);
+        final cardRef = _cardsCollection(userId).doc(invoice.cardId);
+        final cardSnap = await tx.get(cardRef);
+        if (!cardSnap.exists) {
+          throw const ValidationFailure('Cartão da fatura não encontrado.');
+        }
+        final card = CreditCardModel.fromFirestore(cardSnap);
 
-      final accSnap = await tx.get(accRef);
-      if (!accSnap.exists) {
-        throw const ValidationFailure('Conta pagadora não encontrada.');
-      }
-      final account = AccountModel.fromFirestore(accSnap);
-      if (!account.isActive) {
-        throw const ValidationFailure(
-          'Selecione uma conta ativa para pagar a fatura.',
+        final accSnap = await tx.get(accRef);
+        if (!accSnap.exists) {
+          throw const ValidationFailure('Conta pagadora não encontrada.');
+        }
+        final account = AccountModel.fromFirestore(accSnap);
+        if (!account.isActive) {
+          throw const ValidationFailure(
+            'Selecione uma conta ativa para pagar a fatura.',
+          );
+        }
+
+        final purchaseSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+        for (final doc in invoicePurchasesQuery.docs) {
+          final snap = await tx.get(doc.reference);
+          if (snap.exists) {
+            purchaseSnaps.add(snap);
+          }
+        }
+
+        // Fase 2: Escritas
+        final now = DateTime.now();
+        final paymentTx = TransactionEntity(
+          id: paymentTxRef.id,
+          kind: TransactionKind.invoicePayment,
+          description:
+              'Pagamento fatura ${card.name} (${invoice.referenceLabel})',
+          amountCents: remainingCents,
+          accountId: account.id,
+          cardId: card.id,
+          invoiceId: invoice.id,
+          competencyDate: paymentDate,
+          dueDate: invoice.dueDate,
+          paymentDate: paymentDate,
+          status: TransactionStatus.paid,
+          attachments: uploaded,
+          createdAt: now,
+          updatedAt: now,
         );
-      }
 
-      final purchaseSnaps = <DocumentSnapshot<Map<String, dynamic>>>[];
-      for (final doc in invoicePurchasesQuery.docs) {
-        final snap = await tx.get(doc.reference);
-        if (snap.exists) {
-          purchaseSnaps.add(snap);
+        tx.set(paymentTxRef, TransactionModel.toFirestore(paymentTx));
+
+        tx.update(accRef, <String, dynamic>{
+          'currentBalanceCents': account.currentBalanceCents - remainingCents,
+          'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        });
+
+        final updatedInvoice = invoice.copyWith(
+          paidAmountCents: invoice.totalAmountCents,
+          status: InvoiceStatus.paid,
+          paymentTransactionId: paymentTxRef.id,
+          paidAt: paymentDate,
+          updatedAt: now,
+        );
+        tx.update(
+          invRef,
+          FirestoreUtils.withoutCreatedAt(
+            InvoiceModel.toFirestore(updatedInvoice),
+          ),
+        );
+
+        tx.update(cardRef, <String, dynamic>{
+          'usedLimitCents': math.max(0, card.usedLimitCents - remainingCents),
+          'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+        });
+
+        for (final snap in purchaseSnaps) {
+          final purchase = TransactionModel.fromFirestore(snap);
+          if ((purchase.kind == TransactionKind.cardPurchase ||
+                  purchase.kind == TransactionKind.cardRefund) &&
+              !purchase.status.isSettled) {
+            tx.update(snap.reference, <String, dynamic>{
+              'status': TransactionStatus.paid.storageValue,
+              'paymentDate': FirestoreUtils.toMillisTimestamp(paymentDate),
+              'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+            });
+          }
         }
-      }
-
-      // Fase 2: Escritas
-      final now = DateTime.now();
-      final paymentTx = TransactionEntity(
-        id: paymentTxRef.id,
-        kind: TransactionKind.invoicePayment,
-        description: 'Pagamento fatura ${card.name} (${invoice.referenceLabel})',
-        amountCents: remainingCents,
-        accountId: account.id,
-        cardId: card.id,
-        invoiceId: invoice.id,
-        competencyDate: paymentDate,
-        dueDate: invoice.dueDate,
-        paymentDate: paymentDate,
-        status: TransactionStatus.paid,
-        createdAt: now,
-        updatedAt: now,
-      );
-
-      tx.set(paymentTxRef, TransactionModel.toFirestore(paymentTx));
-
-      tx.update(accRef, <String, dynamic>{
-        'currentBalanceCents': account.currentBalanceCents - remainingCents,
-        'updatedAt': FirestoreUtils.toMillisTimestamp(now),
       });
-
-      final updatedInvoice = invoice.copyWith(
-        paidAmountCents: invoice.totalAmountCents,
-        status: InvoiceStatus.paid,
-        paymentTransactionId: paymentTxRef.id,
-        paidAt: paymentDate,
-        updatedAt: now,
-      );
-      tx.update(
-        invRef,
-        FirestoreUtils.withoutCreatedAt(InvoiceModel.toFirestore(updatedInvoice)),
-      );
-
-      tx.update(cardRef, <String, dynamic>{
-        'usedLimitCents': math.max(0, card.usedLimitCents - remainingCents),
-        'updatedAt': FirestoreUtils.toMillisTimestamp(now),
-      });
-
-      for (final snap in purchaseSnaps) {
-        final purchase = TransactionModel.fromFirestore(snap);
-        if ((purchase.kind == TransactionKind.cardPurchase ||
-                purchase.kind == TransactionKind.cardRefund) &&
-            !purchase.status.isSettled) {
-          tx.update(snap.reference, <String, dynamic>{
-            'status': TransactionStatus.paid.storageValue,
-            'paymentDate': FirestoreUtils.toMillisTimestamp(paymentDate),
-            'updatedAt': FirestoreUtils.toMillisTimestamp(now),
-          });
-        }
-      }
-    });
+    } catch (_) {
+      await _attachmentStorage.deleteAttachmentsBestEffort(uploaded);
+      rethrow;
+    }
   }
 
   Future<void> refundOrCancelCardPurchase({
@@ -671,6 +738,9 @@ class CreditCardRemoteDatasource {
     } else {
       txRefsToCancel = <DocumentReference<Map<String, dynamic>>>[targetDocRef];
     }
+
+    final attachmentsToDelete = <TransactionAttachment>[];
+    var deleteAttachmentsAfterTx = false;
 
     await _db.runTransaction((tx) async {
       // Fase 1: Leituras
@@ -731,12 +801,17 @@ class CreditCardRemoteDatasource {
 
       for (final item in purchases) {
         totalRefundedCents += item.amountCents;
+        attachmentsToDelete.addAll(item.attachments);
         if (item.invoiceId != null && item.invoiceId!.isNotEmpty) {
           deductionByInvoice[item.invoiceId!] =
               (deductionByInvoice[item.invoiceId!] ?? 0) + item.amountCents;
         }
         tx.delete(_transactionsCollection(userId).doc(item.id));
       }
+
+      deleteAttachmentsAfterTx = planId == null ||
+          planId.isEmpty ||
+          (cancelAllPlanInstallments && purchases.length == txSnaps.length);
 
       for (final entry in deductionByInvoice.entries) {
         final invId = entry.key;
@@ -787,12 +862,17 @@ class CreditCardRemoteDatasource {
         }
       }
     });
+
+    if (deleteAttachmentsAfterTx) {
+      await _attachmentStorage.deleteAttachmentsBestEffort(attachmentsToDelete);
+    }
   }
 
   Future<void> _removeStandaloneRefund({
     required String userId,
     required DocumentReference<Map<String, dynamic>> refundRef,
   }) async {
+    var attachmentsToDelete = const <TransactionAttachment>[];
     await _db.runTransaction((tx) async {
       final snap = await tx.get(refundRef);
       if (!snap.exists) return;
@@ -802,6 +882,7 @@ class CreditCardRemoteDatasource {
           'Não é possível excluir um estorno de uma fatura já paga.',
         );
       }
+      attachmentsToDelete = refundTx.attachments;
 
       DocumentReference<Map<String, dynamic>>? invRef;
       DocumentSnapshot<Map<String, dynamic>>? invSnap;
@@ -840,5 +921,7 @@ class CreditCardRemoteDatasource {
         });
       }
     });
+
+    await _attachmentStorage.deleteAttachmentsBestEffort(attachmentsToDelete);
   }
 }

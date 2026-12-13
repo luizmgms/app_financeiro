@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../../core/services/firebase_bootstrap_service.dart';
 import '../../../installments/domain/entities/installment_plan_entity.dart';
 import '../../domain/entities/credit_card_entity.dart';
@@ -123,6 +124,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     _ensureReady();
     try {
@@ -135,6 +137,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
         installmentCount: installmentCount,
         purchaseDate: purchaseDate,
         notes: notes,
+        newAttachments: newAttachments,
       );
     } on Failure {
       rethrow;
@@ -152,6 +155,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     _ensureReady();
     try {
@@ -163,6 +167,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
         amountCents: amountCents,
         refundDate: refundDate,
         notes: notes,
+        newAttachments: newAttachments,
       );
     } on Failure {
       rethrow;
@@ -182,6 +187,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
     required DateTime purchaseDate,
     required DateTime firstDueDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     _ensureReady();
     try {
@@ -195,6 +201,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
         purchaseDate: purchaseDate,
         firstDueDate: firstDueDate,
         notes: notes,
+        newAttachments: newAttachments,
       );
     } on Failure {
       rethrow;
@@ -209,6 +216,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     _ensureReady();
     try {
@@ -217,6 +225,7 @@ class CreditCardRepositoryImpl implements CreditCardRepository {
         invoiceId: invoiceId,
         paymentAccountId: paymentAccountId,
         paymentDate: paymentDate,
+        newAttachments: newAttachments,
       );
     } on Failure {
       rethrow;

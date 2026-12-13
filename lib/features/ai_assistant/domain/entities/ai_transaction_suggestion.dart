@@ -244,6 +244,17 @@ class AiTransactionSuggestion extends Equatable {
   bool get isRecurringTransaction =>
       transactionType == 'recurring_expense' ||
       transactionType == 'recurring_income';
+  bool get supportsAutoAttachment =>
+      supportsAutoAttachmentForType(transactionType);
+
+  /// Indica quais tipos de lançamento suportam anexo automático de comprovante.
+  static bool supportsAutoAttachmentForType(String type) =>
+      type == 'expense' ||
+      type == 'income' ||
+      type == 'transfer' ||
+      type == 'card_purchase' ||
+      type == 'card_refund' ||
+      type == 'invoice_payment';
 
   AiTransactionSuggestion copyWith({
     bool? success,

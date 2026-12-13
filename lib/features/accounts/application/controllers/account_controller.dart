@@ -2,6 +2,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../authentication/application/providers/auth_providers.dart';
 import '../../domain/entities/account_entity.dart';
 import '../providers/account_providers.dart';
@@ -176,6 +177,7 @@ class AccountController extends Notifier<AccountActionState> {
     required DateTime transferDate,
     required String description,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   }) async {
     final user = ref.read(currentAuthUserProvider);
     if (user == null) {
@@ -208,6 +210,7 @@ class AccountController extends Notifier<AccountActionState> {
             transferDate: transferDate,
             description: description,
             notes: notes,
+            newAttachments: newAttachments,
           );
       state = const AccountActionState(
         successMessage: 'Transferência registrada com sucesso.',

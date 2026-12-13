@@ -1,3 +1,4 @@
+import '../../../../core/services/attachment_storage_service.dart';
 import '../../../installments/domain/entities/installment_plan_entity.dart';
 import '../entities/credit_card_entity.dart';
 import '../entities/invoice_entity.dart';
@@ -43,6 +44,7 @@ abstract class CreditCardRepository {
     required int installmentCount,
     required DateTime purchaseDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   });
 
   /// Registra um estorno ou crédito avulso diretamente na fatura do cartão
@@ -56,6 +58,7 @@ abstract class CreditCardRepository {
     required int amountCents,
     required DateTime refundDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   });
 
   /// Registra um parcelamento de despesa direta em conta/boleto (sem cartão).
@@ -69,6 +72,7 @@ abstract class CreditCardRepository {
     required DateTime purchaseDate,
     required DateTime firstDueDate,
     String? notes,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   });
 
   /// Paga uma fatura de cartão de crédito gerando uma movimentação `invoice_payment`
@@ -79,6 +83,7 @@ abstract class CreditCardRepository {
     required String invoiceId,
     required String paymentAccountId,
     required DateTime paymentDate,
+    List<PickedAttachment> newAttachments = const <PickedAttachment>[],
   });
 
   /// Estorna ou exclui uma compra de cartão (ou todas as parcelas pendentes de um
