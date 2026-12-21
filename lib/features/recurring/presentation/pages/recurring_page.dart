@@ -6,8 +6,11 @@ import '../../../../core/utils/date_formatter.dart';
 import '../../../../core/widgets/empty_state_view.dart';
 import '../../../../core/widgets/status_badge.dart';
 import '../../../accounts/application/providers/account_providers.dart';
+import '../../../accounts/domain/entities/account_entity.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../credit_cards/application/providers/credit_card_providers.dart';
+import '../../../credit_cards/domain/entities/credit_card_entity.dart';
+import '../../../credit_cards/domain/entities/invoice_entity.dart';
 import '../../../profile/application/providers/profile_providers.dart';
 import '../../../transactions/application/controllers/transaction_controller.dart';
 import '../../../transactions/application/providers/transaction_providers.dart';
@@ -17,6 +20,7 @@ import '../../application/controllers/recurring_controller.dart';
 import '../../application/providers/recurring_providers.dart';
 import '../../domain/entities/recurring_rule_entity.dart';
 import '../../domain/services/recurring_schedule_calculator.dart';
+import '../widgets/recurring_occurrence_delete_dialog.dart';
 import '../widgets/recurring_rule_form_dialog.dart';
 
 /// Tela completa de Contas Recorrentes com geração idempotente, pausa/retomada,
@@ -30,6 +34,56 @@ class RecurringPage extends ConsumerStatefulWidget {
 
 class _RecurringPageState extends ConsumerState<RecurringPage> {
   String _statusFilter = 'active';
+
+  void _showActionFeedback({
+    String? errorMessage,
+    String? prevErrorMessage,
+    String? successMessage,
+    String? prevSuccessMessage,
+  }) {
+    if (!mounted) return;
+    if (errorMessage != null && errorMessage != prevErrorMessage) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(errorMessage),
+          backgroundColor: AppColors.expense,
+        ),
+      );
+    } else if (successMessage != null && successMessage != prevSuccessMessage) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(successMessage)),
+      );
+    }
+  }
+
+  Future<void> _confirmDeleteOccurrence(
+    RecurringRuleEntity rule,
+    TransactionEntity tx, {
+    required String locale,
+    required String currency,
+  }) async {
+    final scheduledDate =
+        RecurringScheduleCalculator.scheduledDateOfOccurrence(tx);
+    final isCurrentSeries =
+        RecurringScheduleCalculator.matchesRuleTarget(rule, tx) &&
+            RecurringScheduleCalculator.isDateOnRuleSchedule(
+              rule,
+              scheduledDate,
+            );
+
+    final scope = await showRecurringOccurrenceDeleteDialog(
+      context,
+      occurrence: tx,
+      locale: locale,
+      currency: currency,
+      isOrphanSeries: !isCurrentSeries,
+    );
+    if (scope == null || !mounted) return;
+    await ref.read(recurringControllerProvider.notifier).deleteOccurrence(
+          occurrence: tx,
+          scope: scope,
+        );
+  }
 
   Future<void> _confirmDeleteRule(RecurringRuleEntity rule) async {
     final confirmed = await showDialog<bool>(
@@ -165,26 +219,30 @@ class _RecurringPageState extends ConsumerState<RecurringPage> {
   @override
   Widget build(BuildContext context) {
     ref.listen<RecurringActionState>(recurringControllerProvider, (prev, next) {
-      if (!mounted) return;
-      if (next.errorMessage != null &&
-          next.errorMessage != prev?.errorMessage) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(next.errorMessage!),
-            backgroundColor: AppColors.expense,
-          ),
-        );
-      } else if (next.successMessage != null &&
-          next.successMessage != prev?.successMessage) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(next.successMessage!)),
-        );
-      }
+      _showActionFeedback(
+        errorMessage: next.errorMessage,
+        prevErrorMessage: prev?.errorMessage,
+        successMessage: next.successMessage,
+        prevSuccessMessage: prev?.successMessage,
+      );
+    });
+    ref.listen<TransactionActionState>(transactionControllerProvider,
+        (prev, next) {
+      _showActionFeedback(
+        errorMessage: next.errorMessage,
+        prevErrorMessage: prev?.errorMessage,
+        successMessage: next.successMessage,
+        prevSuccessMessage: prev?.successMessage,
+      );
     });
 
     final rulesAsync = ref.watch(recurringRulesStreamProvider);
     final allTransactions =
         ref.watch(transactionsStreamProvider).valueOrNull ?? const [];
+    final invoices = ref.watch(invoicesStreamProvider).valueOrNull ?? const [];
+    final invoicesById = <String, InvoiceEntity>{
+      for (final inv in invoices) inv.id: inv,
+    };
     final monthlyIncomeCents =
         ref.watch(monthlyEstimatedRecurringIncomeCentsProvider);
     final monthlyExpenseCents =
@@ -197,6 +255,7 @@ class _RecurringPageState extends ConsumerState<RecurringPage> {
     final currency = profile?.defaultCurrency ?? 'BRL';
     final isCompact = MediaQuery.of(context).size.width < 680;
     final actionLoading = ref.watch(recurringControllerProvider).isLoading;
+    final txActionLoading = ref.watch(transactionControllerProvider).isLoading;
 
     final txByRule = <String, List<TransactionEntity>>{};
     for (final tx in allTransactions) {
@@ -376,6 +435,9 @@ class _RecurringPageState extends ConsumerState<RecurringPage> {
                         child: _RecurringRuleCard(
                           rule: rule,
                           occurrences: txByRule[rule.id] ?? const [],
+                          accountsById: accountsById,
+                          cardsById: cardsById,
+                          invoicesById: invoicesById,
                           categoryName:
                               categoriesById[rule.categoryId]?.name ?? 'Categoria',
                           targetLabel: rule.isCardTarget
@@ -383,6 +445,7 @@ class _RecurringPageState extends ConsumerState<RecurringPage> {
                               : 'Conta: ${rule.accountId != null ? (accountsById[rule.accountId!]?.name ?? 'Conta') : 'Conta'}',
                           locale: locale,
                           currency: currency,
+                          isActionBusy: actionLoading || txActionLoading,
                           onEditRule: () => showRecurringRuleFormDialog(
                             context,
                             existing: rule,
@@ -392,6 +455,12 @@ class _RecurringPageState extends ConsumerState<RecurringPage> {
                               .setStatus(ruleId: rule.id, status: nextStatus),
                           onDeleteRule: () => _confirmDeleteRule(rule),
                           onEditOccurrence: _editSingleOccurrence,
+                          onDeleteOccurrence: (tx) => _confirmDeleteOccurrence(
+                            rule,
+                            tx,
+                            locale: locale,
+                            currency: currency,
+                          ),
                           onSettleOccurrence: (tx) => ref
                               .read(transactionControllerProvider.notifier)
                               .markAsSettled(tx.id),
@@ -442,27 +511,37 @@ class _RecurringRuleCard extends StatelessWidget {
   const _RecurringRuleCard({
     required this.rule,
     required this.occurrences,
+    required this.accountsById,
+    required this.cardsById,
+    required this.invoicesById,
     required this.categoryName,
     required this.targetLabel,
     required this.locale,
     required this.currency,
+    required this.isActionBusy,
     required this.onEditRule,
     required this.onChangeStatus,
     required this.onDeleteRule,
     required this.onEditOccurrence,
+    required this.onDeleteOccurrence,
     required this.onSettleOccurrence,
   });
 
   final RecurringRuleEntity rule;
   final List<TransactionEntity> occurrences;
+  final Map<String, AccountEntity> accountsById;
+  final Map<String, CreditCardEntity> cardsById;
+  final Map<String, InvoiceEntity> invoicesById;
   final String categoryName;
   final String targetLabel;
   final String locale;
   final String currency;
+  final bool isActionBusy;
   final VoidCallback onEditRule;
   final ValueChanged<RecurringStatus> onChangeStatus;
   final VoidCallback onDeleteRule;
   final ValueChanged<TransactionEntity> onEditOccurrence;
+  final ValueChanged<TransactionEntity> onDeleteOccurrence;
   final ValueChanged<TransactionEntity> onSettleOccurrence;
 
   @override
@@ -605,13 +684,36 @@ class _RecurringRuleCard extends StatelessWidget {
                     TransactionStatus.overdue => AppColors.expense,
                     _ => AppColors.warning,
                   };
+                  final isInvoicePaid = tx.invoiceId != null &&
+                      invoicesById[tx.invoiceId!]?.status == InvoiceStatus.paid;
                   final canSettle = !effStatus.isSettled &&
                       (tx.kind == TransactionKind.income ||
                           tx.kind == TransactionKind.expense);
                   final canEditIndividual = tx.kind == TransactionKind.income ||
                       tx.kind == TransactionKind.expense ||
                       (tx.kind == TransactionKind.cardPurchase &&
-                          !tx.status.isSettled);
+                          !tx.status.isSettled &&
+                          !isInvoicePaid);
+                  final canDeleteIndividual =
+                      tx.kind == TransactionKind.income ||
+                          tx.kind == TransactionKind.expense ||
+                          ((tx.kind == TransactionKind.cardPurchase ||
+                                  tx.kind == TransactionKind.cardRefund) &&
+                              !tx.status.isSettled &&
+                              !isInvoicePaid);
+
+                  String? differentTargetLabel;
+                  if (tx.cardId != null &&
+                      tx.cardId!.isNotEmpty &&
+                      tx.cardId != rule.cardId) {
+                    differentTargetLabel =
+                        'Cartão: ${cardsById[tx.cardId!]?.name ?? 'Cartão'}';
+                  } else if (tx.accountId != null &&
+                      tx.accountId!.isNotEmpty &&
+                      tx.accountId != rule.accountId) {
+                    differentTargetLabel =
+                        'Conta: ${accountsById[tx.accountId!]?.name ?? 'Conta'}';
+                  }
 
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
@@ -643,6 +745,13 @@ class _RecurringRuleCard extends StatelessWidget {
                                   tx.description,
                                   style: theme.textTheme.bodySmall,
                                 ),
+                              if (differentTargetLabel != null)
+                                Text(
+                                  differentTargetLabel,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: AppColors.warning,
+                                  ),
+                                ),
                             ],
                           ),
                         ),
@@ -664,8 +773,28 @@ class _RecurringRuleCard extends StatelessWidget {
                               minWidth: 32,
                               minHeight: 32,
                             ),
-                            onPressed: () => onEditOccurrence(tx),
+                            onPressed: isActionBusy
+                                ? null
+                                : () => onEditOccurrence(tx),
                             icon: const Icon(Icons.edit_outlined, size: 18),
+                          ),
+                        if (canDeleteIndividual)
+                          IconButton(
+                            tooltip: 'Excluir ocorrência',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            onPressed: isActionBusy
+                                ? null
+                                : () => onDeleteOccurrence(tx),
+                            icon: const Icon(
+                              Icons.delete_outline_rounded,
+                              color: AppColors.expense,
+                              size: 18,
+                            ),
                           ),
                         if (canSettle)
                           IconButton(
@@ -676,7 +805,9 @@ class _RecurringRuleCard extends StatelessWidget {
                               minWidth: 32,
                               minHeight: 32,
                             ),
-                            onPressed: () => onSettleOccurrence(tx),
+                            onPressed: isActionBusy
+                                ? null
+                                : () => onSettleOccurrence(tx),
                             icon: const Icon(
                               Icons.check_circle_outline_rounded,
                               color: AppColors.income,

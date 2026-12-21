@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../../../core/constants/firestore_collections.dart';
 import '../../../../core/errors/failures.dart';
@@ -302,6 +303,16 @@ class TransactionRemoteDatasource {
     }
 
     final docRef = _transactionsCollection(userId).doc(transaction.id);
+    Set<String> invoiceTxIds = const <String>{};
+    if ((transaction.kind == TransactionKind.cardPurchase ||
+            transaction.kind == TransactionKind.cardRefund) &&
+        transaction.invoiceId != null &&
+        transaction.invoiceId!.isNotEmpty) {
+      final invTxsSnap = await _transactionsCollection(userId)
+          .where('invoiceId', isEqualTo: transaction.invoiceId!)
+          .get();
+      invoiceTxIds = invTxsSnap.docs.map((doc) => doc.id).toSet();
+    }
     List<TransactionAttachment> attachmentsToDelete =
         const <TransactionAttachment>[];
     String? existingPlanId;
@@ -395,10 +406,19 @@ class TransactionRemoteDatasource {
           final nextTotal = isRefund
               ? invoice.totalAmountCents + existing.amountCents
               : invoice.totalAmountCents - existing.amountCents;
-          tx.update(invoiceRef, <String, dynamic>{
-            'totalAmountCents': nextTotal < 0 ? 0 : nextTotal,
-            'updatedAt': FirestoreUtils.toMillisTimestamp(now),
-          });
+          final safeTotal = math.max(0, nextTotal);
+          final hasOtherTx =
+              invoiceTxIds.any((id) => id != existing.id);
+          if (safeTotal == 0 &&
+              invoice.paidAmountCents == 0 &&
+              !hasOtherTx) {
+            tx.delete(invoiceRef);
+          } else {
+            tx.update(invoiceRef, <String, dynamic>{
+              'totalAmountCents': safeTotal,
+              'updatedAt': FirestoreUtils.toMillisTimestamp(now),
+            });
+          }
         }
 
         if (cardRef != null && cardSnap != null && cardSnap.exists) {

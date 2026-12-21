@@ -4,6 +4,8 @@ import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
 import '../../../../core/utils/date_formatter.dart';
 import '../../../authentication/application/providers/auth_providers.dart';
+import '../../../transactions/application/providers/transaction_providers.dart';
+import '../../../transactions/domain/entities/transaction_entity.dart';
 import '../../domain/entities/recurring_rule_entity.dart';
 import '../providers/recurring_providers.dart';
 
@@ -145,6 +147,7 @@ class RecurringController extends Notifier<RecurringActionState> {
           endDate: normalizedEnd,
           clearEndDate: normalizedEnd == null,
           notes: notes?.trim().isEmpty == true ? null : notes?.trim(),
+          clearNotes: notes == null || notes.trim().isEmpty,
           updatedAt: now,
         );
         await repo.updateRule(userId: uid, rule: updated);
@@ -297,6 +300,47 @@ class RecurringController extends Notifier<RecurringActionState> {
         errorMessage: formatUnexpectedFailureMessage(
           error,
           fallbackMessage: 'Erro ao atualizar ocorrência no cartão.',
+        ),
+      );
+      return false;
+    }
+  }
+
+  Future<bool> deleteOccurrence({
+    required TransactionEntity occurrence,
+    required RecurringDeletionScope scope,
+  }) async {
+    state = const RecurringActionState(isLoading: true);
+    try {
+      final uid = _requireUserId();
+      if (scope == RecurringDeletionScope.onlyThis ||
+          occurrence.recurringId == null ||
+          occurrence.recurringId!.isEmpty) {
+        await ref.read(transactionRepositoryProvider).deleteTransaction(
+              userId: uid,
+              transaction: occurrence,
+            );
+        state = const RecurringActionState(
+          successMessage: 'Ocorrência excluída com sucesso.',
+        );
+      } else {
+        await ref.read(recurringRepositoryProvider).deleteThisAndFollowingOccurrences(
+              userId: uid,
+              anchorOccurrence: occurrence,
+            );
+        state = const RecurringActionState(
+          successMessage: 'Esta ocorrência e as próximas foram excluídas.',
+        );
+      }
+      return true;
+    } on Failure catch (failure) {
+      state = RecurringActionState(errorMessage: failure.message);
+      return false;
+    } catch (error) {
+      state = RecurringActionState(
+        errorMessage: formatUnexpectedFailureMessage(
+          error,
+          fallbackMessage: 'Não foi possível excluir a ocorrência.',
         ),
       );
       return false;

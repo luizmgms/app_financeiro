@@ -59,6 +59,12 @@ enum RecurringFrequency {
   }
 }
 
+/// Escopo de exclusão de uma ocorrência vinculada a uma regra recorrente.
+enum RecurringDeletionScope {
+  onlyThis,
+  thisAndFollowing,
+}
+
 /// Ciclo de vida de uma recorrência.
 enum RecurringStatus {
   active('active', 'Ativa'),
@@ -153,6 +159,7 @@ class RecurringRuleEntity extends Equatable {
     String? lastGeneratedKey,
     List<String>? skippedOccurrenceKeys,
     String? notes,
+    bool clearNotes = false,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) {
@@ -175,7 +182,7 @@ class RecurringRuleEntity extends Equatable {
       lastGeneratedKey: lastGeneratedKey ?? this.lastGeneratedKey,
       skippedOccurrenceKeys:
           skippedOccurrenceKeys ?? this.skippedOccurrenceKeys,
-      notes: notes ?? this.notes,
+      notes: clearNotes ? null : (notes ?? this.notes),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

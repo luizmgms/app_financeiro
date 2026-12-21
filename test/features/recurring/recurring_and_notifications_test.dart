@@ -300,7 +300,62 @@ class _FakeTransactionRepo implements TransactionRepository {
   Future<void> deleteTransaction({
     required String userId,
     required TransactionEntity transaction,
-  }) async {}
+  }) async {
+    final idx = store.transactions.indexWhere((t) => t.id == transaction.id);
+    if (idx == -1) return;
+    final existing = store.transactions[idx];
+    if ((existing.kind == TransactionKind.cardPurchase ||
+            existing.kind == TransactionKind.cardRefund) &&
+        existing.invoiceId != null) {
+      final invIdx =
+          store.invoices.indexWhere((inv) => inv.id == existing.invoiceId);
+      if (invIdx != -1) {
+        final inv = store.invoices[invIdx];
+        if (inv.status == InvoiceStatus.paid) {
+          throw StateError('Fatura já paga');
+        }
+        final isRefund = existing.kind == TransactionKind.cardRefund;
+        final nextTotal = (inv.totalAmountCents +
+                (isRefund ? existing.amountCents : -existing.amountCents))
+            .clamp(0, 1 << 60);
+        final hasOtherTx = store.transactions
+            .any((t) => t.id != existing.id && t.invoiceId == inv.id);
+        if (nextTotal == 0 && inv.paidAmountCents == 0 && !hasOtherTx) {
+          store.invoices.removeAt(invIdx);
+        } else {
+          store.invoices[invIdx] = inv.copyWith(totalAmountCents: nextTotal);
+        }
+      }
+      if (existing.cardId != null) {
+        final cIdx = store.cards.indexWhere((c) => c.id == existing.cardId);
+        if (cIdx != -1) {
+          final isRefund = existing.kind == TransactionKind.cardRefund;
+          final nextUsed = (store.cards[cIdx].usedLimitCents +
+                  (isRefund ? existing.amountCents : -existing.amountCents))
+              .clamp(0, 1 << 60);
+          store.cards[cIdx] = store.cards[cIdx].copyWith(
+            usedLimitCents: nextUsed,
+          );
+        }
+      }
+    }
+    if (existing.recurringId != null && existing.occurrenceKey != null) {
+      final rIdx = store.rules.indexWhere((r) => r.id == existing.recurringId);
+      if (rIdx != -1) {
+        final rule = store.rules[rIdx];
+        if (!rule.skippedOccurrenceKeys.contains(existing.occurrenceKey)) {
+          store.rules[rIdx] = rule.copyWith(
+            skippedOccurrenceKeys: [
+              ...rule.skippedOccurrenceKeys,
+              existing.occurrenceKey!,
+            ],
+          );
+        }
+      }
+    }
+    store.transactions.removeAt(idx);
+    store.emitAll();
+  }
 }
 
 class _FakeCreditCardRepo implements CreditCardRepository {
@@ -425,7 +480,100 @@ class _FakeRecurringRepo implements RecurringRepository {
   }) async {
     final idx = store.rules.indexWhere((r) => r.id == rule.id);
     if (idx != -1) {
+      final oldRule = store.rules[idx];
+      final paidInvoiceIds = store.invoices
+          .where((inv) => inv.status == InvoiceStatus.paid)
+          .map((inv) => inv.id)
+          .toSet();
+      final plan = RecurringScheduleCalculator.planReconciliationForRuleUpdate(
+        oldRule: oldRule,
+        updatedRule: rule,
+        existingOccurrences:
+            store.transactions.where((t) => t.recurringId == rule.id),
+        paidInvoiceIds: paidInvoiceIds,
+      );
+
+      for (final item in plan.toDelete) {
+        if ((item.kind == TransactionKind.cardPurchase ||
+                item.kind == TransactionKind.cardRefund) &&
+            item.cardId != null) {
+          final sign = item.kind == TransactionKind.cardRefund ? 1 : -1;
+          final cIdx = store.cards.indexWhere((c) => c.id == item.cardId);
+          if (cIdx != -1) {
+            store.cards[cIdx] = store.cards[cIdx].copyWith(
+              usedLimitCents: (store.cards[cIdx].usedLimitCents +
+                      sign * item.amountCents)
+                  .clamp(0, 1 << 60),
+            );
+          }
+          if (item.invoiceId != null) {
+            final invIdx =
+                store.invoices.indexWhere((inv) => inv.id == item.invoiceId);
+            if (invIdx != -1) {
+              final inv = store.invoices[invIdx];
+              final nextTotal =
+                  (inv.totalAmountCents + sign * item.amountCents)
+                      .clamp(0, 1 << 60);
+              final hasOther = store.transactions.any(
+                (t) =>
+                    t.invoiceId == inv.id &&
+                    !plan.toDelete.any((d) => d.id == t.id),
+              );
+              if (nextTotal == 0 && inv.paidAmountCents == 0 && !hasOther) {
+                store.invoices.removeAt(invIdx);
+              } else {
+                store.invoices[invIdx] =
+                    inv.copyWith(totalAmountCents: nextTotal);
+              }
+            }
+          }
+        }
+        store.transactions.removeWhere((t) => t.id == item.id);
+      }
+
+      for (final patch in plan.toUpdate) {
+        final tIdx =
+            store.transactions.indexWhere((t) => t.id == patch.transaction.id);
+        if (tIdx != -1) {
+          final oldTx = store.transactions[tIdx];
+          store.transactions[tIdx] = oldTx.copyWith(
+            description: patch.description,
+            amountCents: patch.amountCents,
+            categoryId: patch.categoryId,
+            notes: patch.notes,
+            clearNotes: patch.notes == null,
+          );
+          if (patch.amountDeltaCents != 0 &&
+              oldTx.kind == TransactionKind.cardPurchase) {
+            if (oldTx.cardId != null) {
+              final cIdx = store.cards.indexWhere((c) => c.id == oldTx.cardId);
+              if (cIdx != -1) {
+                store.cards[cIdx] = store.cards[cIdx].copyWith(
+                  usedLimitCents: (store.cards[cIdx].usedLimitCents +
+                          patch.amountDeltaCents)
+                      .clamp(0, 1 << 60),
+                );
+              }
+            }
+            if (oldTx.invoiceId != null) {
+              final invIdx =
+                  store.invoices.indexWhere((i) => i.id == oldTx.invoiceId);
+              if (invIdx != -1) {
+                store.invoices[invIdx] = store.invoices[invIdx].copyWith(
+                  totalAmountCents: (store.invoices[invIdx].totalAmountCents +
+                          patch.amountDeltaCents)
+                      .clamp(0, 1 << 60),
+                );
+              }
+            }
+          }
+        }
+      }
+
       store.rules[idx] = rule;
+      if (rule.status == RecurringStatus.active) {
+        await _generateForRule(rule, DateTime.now());
+      }
       store.emitAll();
     }
   }
@@ -591,6 +739,83 @@ class _FakeRecurringRepo implements RecurringRepository {
       }
       store.emitAll();
     }
+  }
+
+  @override
+  Future<void> deleteThisAndFollowingOccurrences({
+    required String userId,
+    required TransactionEntity anchorOccurrence,
+  }) async {
+    final recurringId = anchorOccurrence.recurringId;
+    if (recurringId == null || recurringId.isEmpty) return;
+
+    final rIdx = store.rules.indexWhere((r) => r.id == recurringId);
+    final rule = rIdx == -1 ? null : store.rules[rIdx];
+    final paidInvoiceIds = store.invoices
+        .where((inv) => inv.status == InvoiceStatus.paid)
+        .map((inv) => inv.id)
+        .toSet();
+
+    final plan = RecurringScheduleCalculator.planThisAndFollowingDeletion(
+      rule: rule,
+      targetOccurrence: anchorOccurrence,
+      allRuleOccurrences:
+          store.transactions.where((t) => t.recurringId == recurringId),
+      paidInvoiceIds: paidInvoiceIds,
+    );
+
+    for (final item in plan.toDelete) {
+      if ((item.kind == TransactionKind.cardPurchase ||
+              item.kind == TransactionKind.cardRefund) &&
+          item.cardId != null) {
+        final sign = item.kind == TransactionKind.cardRefund ? 1 : -1;
+        final cIdx = store.cards.indexWhere((c) => c.id == item.cardId);
+        if (cIdx != -1) {
+          store.cards[cIdx] = store.cards[cIdx].copyWith(
+            usedLimitCents:
+                (store.cards[cIdx].usedLimitCents + sign * item.amountCents)
+                    .clamp(0, 1 << 60),
+          );
+        }
+        if (item.invoiceId != null) {
+          final invIdx =
+              store.invoices.indexWhere((inv) => inv.id == item.invoiceId);
+          if (invIdx != -1) {
+            final inv = store.invoices[invIdx];
+            final nextTotal =
+                (inv.totalAmountCents + sign * item.amountCents).clamp(0, 1 << 60);
+            final hasOther = store.transactions.any(
+              (t) =>
+                  t.invoiceId == inv.id &&
+                  !plan.toDelete.any((d) => d.id == t.id),
+            );
+            if (nextTotal == 0 && inv.paidAmountCents == 0 && !hasOther) {
+              store.invoices.removeAt(invIdx);
+            } else {
+              store.invoices[invIdx] = inv.copyWith(totalAmountCents: nextTotal);
+            }
+          }
+        }
+      }
+      if (item.accountId != null) {
+        final delta = item.signedBalanceDeltaForAccount(item.accountId!);
+        if (delta != 0) {
+          final aIdx = store.accounts.indexWhere((a) => a.id == item.accountId);
+          if (aIdx != -1) {
+            store.accounts[aIdx] = store.accounts[aIdx].copyWith(
+              currentBalanceCents:
+                  store.accounts[aIdx].currentBalanceCents - delta,
+            );
+          }
+        }
+      }
+      store.transactions.removeWhere((t) => t.id == item.id);
+    }
+
+    if (rIdx != -1 && plan.updatedRule != null) {
+      store.rules[rIdx] = plan.updatedRule!;
+    }
+    store.emitAll();
   }
 }
 
@@ -826,6 +1051,286 @@ void main() {
         referenceDate: DateTime(2026, 11, 18),
       );
       expect(canceledSpecs, isEmpty);
+    });
+
+    test('parseDateKeyFromOccurrenceKey and isDateOnRuleSchedule validate dates accurately', () {
+      final now = DateTime(2026, 1, 31);
+      final monthly = RecurringRuleEntity(
+        id: 'rec_netflix',
+        description: 'Netflix',
+        kind: RecurringKind.expense,
+        amountCents: 5190,
+        categoryId: 'cat_exp_other',
+        cardId: 'card_ourocard',
+        frequency: RecurringFrequency.monthly,
+        startDate: now,
+        endDate: DateTime(2026, 4, 30),
+        skippedOccurrenceKeys: const ['rec_netflix_2026-03-31'],
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      expect(
+        RecurringScheduleCalculator.parseDateKeyFromOccurrenceKey(
+          'rec_netflix',
+          'rec_netflix_2026-02-28',
+        ),
+        DateTime(2026, 2, 28),
+      );
+      expect(
+        RecurringScheduleCalculator.parseDateKeyFromOccurrenceKey(
+          'rec_netflix',
+          'other_2026-02-28',
+        ),
+        isNull,
+      );
+
+      expect(
+        RecurringScheduleCalculator.isDateOnRuleSchedule(
+          monthly,
+          DateTime(2026, 2, 28),
+        ),
+        isTrue,
+      );
+      expect(
+        RecurringScheduleCalculator.isDateOnRuleSchedule(
+          monthly,
+          DateTime(2026, 2, 27),
+        ),
+        isFalse,
+      );
+      expect(
+        RecurringScheduleCalculator.isDateOnRuleSchedule(
+          monthly,
+          DateTime(2026, 3, 31),
+        ),
+        isFalse, // skipped
+      );
+      expect(
+        RecurringScheduleCalculator.isDateOnRuleSchedule(
+          monthly,
+          DateTime(2026, 5, 31),
+        ),
+        isFalse, // past endDate
+      );
+    });
+
+    test('planReconciliationForRuleUpdate removes orphan occurrences and updates valid pending ones while preserving settled/paid history', () {
+      final created = DateTime(2026, 11, 29);
+      final oldRule = RecurringRuleEntity(
+        id: 'rec_netflix',
+        description: 'Netflix',
+        kind: RecurringKind.expense,
+        amountCents: 2590,
+        categoryId: 'cat_exp_services',
+        cardId: 'card_nubank',
+        frequency: RecurringFrequency.monthly,
+        startDate: DateTime(2026, 11, 29),
+        createdAt: created,
+        updatedAt: created,
+      );
+      final updatedRule = oldRule.copyWith(
+        amountCents: 5190,
+        cardId: 'card_ourocard',
+        startDate: DateTime(2026, 11, 19),
+      );
+
+      final existing = [
+        TransactionEntity(
+          id: 'rec_rec_netflix_2026-10-29',
+          kind: TransactionKind.cardPurchase,
+          description: 'Netflix',
+          amountCents: 2590,
+          categoryId: 'cat_exp_services',
+          cardId: 'card_nubank',
+          invoiceId: 'card_nubank_2026_11', // paid invoice -> keep
+          recurringId: 'rec_netflix',
+          occurrenceKey: 'rec_netflix_2026-10-29',
+          competencyDate: DateTime(2026, 10, 29),
+          status: TransactionStatus.pending,
+          createdAt: created,
+          updatedAt: created,
+        ),
+        TransactionEntity(
+          id: 'rec_rec_netflix_2026-11-29',
+          kind: TransactionKind.cardPurchase,
+          description: 'Netflix',
+          amountCents: 2590,
+          categoryId: 'cat_exp_services',
+          cardId: 'card_nubank',
+          invoiceId: 'card_nubank_2026_12',
+          recurringId: 'rec_netflix',
+          occurrenceKey: 'rec_netflix_2026-11-29',
+          competencyDate: DateTime(2026, 11, 29),
+          status: TransactionStatus.pending,
+          createdAt: created,
+          updatedAt: created,
+        ),
+        TransactionEntity(
+          id: 'rec_rec_netflix_2026-12-29',
+          kind: TransactionKind.cardPurchase,
+          description: 'Netflix',
+          amountCents: 2590,
+          categoryId: 'cat_exp_services',
+          cardId: 'card_nubank',
+          invoiceId: 'card_nubank_2027_01',
+          recurringId: 'rec_netflix',
+          occurrenceKey: 'rec_netflix_2026-12-29',
+          competencyDate: DateTime(2026, 12, 29),
+          status: TransactionStatus.pending,
+          createdAt: created,
+          updatedAt: created,
+        ),
+      ];
+
+      final plan = RecurringScheduleCalculator.planReconciliationForRuleUpdate(
+        oldRule: oldRule,
+        updatedRule: updatedRule,
+        existingOccurrences: existing,
+        paidInvoiceIds: const {'card_nubank_2026_11'},
+      );
+      expect(
+        plan.toDelete.map((e) => e.id).toList(),
+        ['rec_rec_netflix_2026-11-29', 'rec_rec_netflix_2026-12-29'],
+      );
+      expect(plan.toUpdate, isEmpty);
+
+      // Agora mantendo data e cartão, mas alterando valor e descrição de regra variável:
+      final variableOld = oldRule.copyWith(isVariableAmount: true);
+      final variableNew = variableOld.copyWith(
+        description: 'Netflix Família',
+        amountCents: 5190,
+      );
+      final varPlan = RecurringScheduleCalculator.planReconciliationForRuleUpdate(
+        oldRule: variableOld,
+        updatedRule: variableNew,
+        existingOccurrences: [
+          existing[1], // 2590 (não editada -> atualiza para 5190 e nova descrição)
+          existing[2].copyWith(amountCents: 3990), // editada manualmente -> mantém 3990, atualiza descrição
+        ],
+      );
+      expect(varPlan.toDelete, isEmpty);
+      expect(varPlan.toUpdate, hasLength(2));
+      expect(varPlan.toUpdate[0].amountCents, 5190);
+      expect(varPlan.toUpdate[0].description, 'Netflix Família');
+      expect(varPlan.toUpdate[1].amountCents, 3990);
+      expect(varPlan.toUpdate[1].description, 'Netflix Família');
+    });
+
+    test('planThisAndFollowingDeletion handles active series endDate/cancelation and orphan series cleanly', () {
+      final created = DateTime(2026, 11, 19);
+      final activeRule = RecurringRuleEntity(
+        id: 'rec_netflix',
+        description: 'Netflix',
+        kind: RecurringKind.expense,
+        amountCents: 5190,
+        categoryId: 'cat_exp_services',
+        cardId: 'card_ourocard',
+        frequency: RecurringFrequency.monthly,
+        startDate: DateTime(2026, 11, 19),
+        status: RecurringStatus.active,
+        createdAt: created,
+        updatedAt: created,
+      );
+
+      final occNov = TransactionEntity(
+        id: 'rec_rec_netflix_2026-11-19',
+        kind: TransactionKind.cardPurchase,
+        description: 'Netflix',
+        amountCents: 5190,
+        categoryId: 'cat_exp_services',
+        cardId: 'card_ourocard',
+        invoiceId: 'card_ourocard_2026_12',
+        recurringId: 'rec_netflix',
+        occurrenceKey: 'rec_netflix_2026-11-19',
+        competencyDate: DateTime(2026, 11, 19),
+        status: TransactionStatus.pending,
+        createdAt: created,
+        updatedAt: created,
+      );
+      final occDec = occNov.copyWith(
+        id: 'rec_rec_netflix_2026-12-19',
+        invoiceId: 'card_ourocard_2027_01',
+        occurrenceKey: 'rec_netflix_2026-12-19',
+        competencyDate: DateTime(2026, 12, 19),
+      );
+      final occJan = occNov.copyWith(
+        id: 'rec_rec_netflix_2027-01-19',
+        invoiceId: 'card_ourocard_2027_02',
+        occurrenceKey: 'rec_netflix_2027-01-19',
+        competencyDate: DateTime(2027, 1, 19),
+      );
+      final occFeb = occNov.copyWith(
+        id: 'rec_rec_netflix_2027-02-19',
+        invoiceId: 'card_ourocard_2027_03',
+        occurrenceKey: 'rec_netflix_2027-02-19',
+        competencyDate: DateTime(2027, 2, 19),
+      );
+
+      // 1. Em 20/12/2026, excluir 19/01/2027 e próximas: não há mais datas futuras (>= 20/12 e <= 18/01), então encerra em 18/01 e cancela.
+      final cancelPlan = RecurringScheduleCalculator.planThisAndFollowingDeletion(
+        rule: activeRule,
+        targetOccurrence: occJan,
+        allRuleOccurrences: [occNov, occDec, occJan, occFeb],
+        referenceDate: DateTime(2026, 12, 20),
+      );
+      expect(
+        cancelPlan.toDelete.map((e) => e.id).toList(),
+        ['rec_rec_netflix_2027-01-19', 'rec_rec_netflix_2027-02-19'],
+      );
+      expect(cancelPlan.updatedRule?.endDate, DateTime(2027, 1, 18));
+      expect(cancelPlan.updatedRule?.status, RecurringStatus.canceled);
+
+      // 2. Em 20/12/2026, excluir 19/02/2027 e próximas: 19/01 ainda está no futuro, então mantém ativa com endDate = 18/02/2027.
+      final truncatePlan =
+          RecurringScheduleCalculator.planThisAndFollowingDeletion(
+        rule: activeRule,
+        targetOccurrence: occFeb,
+        allRuleOccurrences: [occNov, occDec, occJan, occFeb],
+        referenceDate: DateTime(2026, 12, 20),
+      );
+      expect(
+        truncatePlan.toDelete.map((e) => e.id).toList(),
+        ['rec_rec_netflix_2027-02-19'],
+      );
+      expect(truncatePlan.updatedRule?.endDate, DateTime(2027, 2, 18));
+      expect(truncatePlan.updatedRule?.status, RecurringStatus.active);
+
+      // 3. Série órfã antiga (Nubank dia 29) excluída com "esta e as próximas" não cancela a série Ourocard dia 19.
+      final orphanNov = TransactionEntity(
+        id: 'rec_rec_netflix_2026-11-29',
+        kind: TransactionKind.cardPurchase,
+        description: 'Netflix',
+        amountCents: 2590,
+        categoryId: 'cat_exp_services',
+        cardId: 'card_nubank',
+        invoiceId: 'card_nubank_2026_12',
+        recurringId: 'rec_netflix',
+        occurrenceKey: 'rec_netflix_2026-11-29',
+        competencyDate: DateTime(2026, 11, 29),
+        status: TransactionStatus.pending,
+        createdAt: created,
+        updatedAt: created,
+      );
+      final orphanDec = orphanNov.copyWith(
+        id: 'rec_rec_netflix_2026-12-29',
+        invoiceId: 'card_nubank_2027_01',
+        occurrenceKey: 'rec_netflix_2026-12-29',
+        competencyDate: DateTime(2026, 12, 29),
+      );
+      final orphanPlan =
+          RecurringScheduleCalculator.planThisAndFollowingDeletion(
+        rule: activeRule,
+        targetOccurrence: orphanNov,
+        allRuleOccurrences: [orphanNov, orphanDec, occDec, occJan],
+        referenceDate: DateTime(2026, 12, 20),
+      );
+      expect(
+        orphanPlan.toDelete.map((e) => e.id).toList(),
+        ['rec_rec_netflix_2026-11-29', 'rec_rec_netflix_2026-12-29'],
+      );
+      expect(orphanPlan.updatedRule?.status, RecurringStatus.active);
+      expect(orphanPlan.updatedRule?.endDate, isNull);
     });
   });
 
@@ -1095,6 +1600,181 @@ void main() {
       expect(store.rules.single.status, RecurringStatus.paused);
     });
 
+    test('Editing rule date, card and amount removes old orphaned occurrences and recreates target occurrences cleanly', () async {
+      final now = DateTime.now();
+      final day29 = DateTime(now.year, now.month, 29);
+      final day19 = DateTime(now.year, now.month, 19);
+      final store = _Stage4Store()
+        ..categories.addAll(DefaultCategories.build(now))
+        ..cards.addAll([
+          CreditCardEntity(
+            id: 'card_nubank',
+            name: 'Nubank',
+            institution: 'Nubank',
+            brand: CardBrand.mastercard,
+            totalLimitCents: 500000,
+            usedLimitCents: 0,
+            closingDay: 25,
+            dueDay: 1,
+            colorHex: '#7C3AED',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          CreditCardEntity(
+            id: 'card_ourocard',
+            name: 'Ourocard',
+            institution: 'BB',
+            brand: CardBrand.visa,
+            totalLimitCents: 500000,
+            usedLimitCents: 0,
+            closingDay: 17,
+            dueDay: 28,
+            colorHex: '#F59E0B',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ]);
+      addTearDown(store.dispose);
+
+      final container = _makeStage4Container(store);
+      addTearDown(container.dispose);
+
+      final recController =
+          container.read(recurringControllerProvider.notifier);
+
+      expect(
+        await recController.saveRule(
+          kind: RecurringKind.expense,
+          description: 'Netflix',
+          amountCents: 2590,
+          isVariableAmount: false,
+          categoryId: 'cat_exp_services',
+          cardId: 'card_nubank',
+          frequency: RecurringFrequency.monthly,
+          startDate: day29,
+        ),
+        isTrue,
+      );
+
+      final oldOccurrencesCount = store.transactions.length;
+      expect(oldOccurrencesCount, greaterThan(0));
+      expect(store.cards.firstWhere((c) => c.id == 'card_nubank').usedLimitCents,
+          oldOccurrencesCount * 2590);
+
+      final existingRule = store.rules.single;
+      expect(
+        await recController.saveRule(
+          existing: existingRule,
+          kind: RecurringKind.expense,
+          description: 'Netflix',
+          amountCents: 5190,
+          isVariableAmount: false,
+          categoryId: 'cat_exp_services',
+          cardId: 'card_ourocard',
+          frequency: RecurringFrequency.monthly,
+          startDate: day19,
+        ),
+        isTrue,
+      );
+
+      expect(store.transactions.any((t) => t.cardId == 'card_nubank'), isFalse);
+      expect(
+        store.cards.firstWhere((c) => c.id == 'card_nubank').usedLimitCents,
+        0,
+      );
+      expect(store.transactions, isNotEmpty);
+      expect(
+        store.transactions.every(
+          (t) => t.cardId == 'card_ourocard' && t.amountCents == 5190,
+        ),
+        isTrue,
+      );
+      expect(
+        store.cards.firstWhere((c) => c.id == 'card_ourocard').usedLimitCents,
+        store.transactions.length * 5190,
+      );
+    });
+
+    test('RecurringController.deleteOccurrence supports onlyThis and thisAndFollowing scopes', () async {
+      final now = DateTime.now();
+      final startDay = DateTime(now.year, now.month, 10);
+      final store = _Stage4Store()
+        ..categories.addAll(DefaultCategories.build(now))
+        ..cards.add(
+          CreditCardEntity(
+            id: 'card_1',
+            name: 'Ourocard',
+            institution: 'BB',
+            brand: CardBrand.visa,
+            totalLimitCents: 500000,
+            usedLimitCents: 0,
+            closingDay: 5,
+            dueDay: 15,
+            colorHex: '#F59E0B',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+      addTearDown(store.dispose);
+
+      final container = _makeStage4Container(store);
+      addTearDown(container.dispose);
+
+      final recController =
+          container.read(recurringControllerProvider.notifier);
+
+      expect(
+        await recController.saveRule(
+          kind: RecurringKind.expense,
+          description: 'Assinatura',
+          amountCents: 3000,
+          isVariableAmount: false,
+          categoryId: 'cat_exp_services',
+          cardId: 'card_1',
+          frequency: RecurringFrequency.monthly,
+          startDate: startDay,
+        ),
+        isTrue,
+      );
+
+      final sorted = List<TransactionEntity>.of(store.transactions)
+        ..sort((a, b) => a.competencyDate.compareTo(b.competencyDate));
+      expect(sorted.length, greaterThanOrEqualTo(3));
+
+      // Exclui apenas a primeira ocorrência
+      final first = sorted.first;
+      expect(
+        await recController.deleteOccurrence(
+          occurrence: first,
+          scope: RecurringDeletionScope.onlyThis,
+        ),
+        isTrue,
+      );
+      expect(store.transactions.any((t) => t.id == first.id), isFalse);
+      expect(store.rules.single.status, RecurringStatus.active);
+      expect(store.rules.single.skippedOccurrenceKeys, contains(first.occurrenceKey));
+
+      // Exclui a segunda ocorrência e todas as próximas
+      final second = sorted[1];
+      expect(
+        await recController.deleteOccurrence(
+          occurrence: second,
+          scope: RecurringDeletionScope.thisAndFollowing,
+        ),
+        isTrue,
+      );
+      expect(store.transactions, isEmpty);
+      expect(store.cards.single.usedLimitCents, 0);
+      expect(store.invoices, isEmpty);
+      expect(store.rules.single.status, RecurringStatus.canceled);
+    });
+
     test('NotificationController syncs alerts idempotently and preserves read state', () async {
       final now = DateTime.now();
       final store = _Stage4Store()
@@ -1281,6 +1961,343 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Notificações e Alertas'), findsOneWidget);
       expect(find.text('Conta a vencer: Energia'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'RecurringPage supports deleting individual occurrence directly with confirmation and hides delete for paid invoice',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final now = DateTime(2026, 12, 20);
+      final store = _Stage4Store()
+        ..categories.addAll(DefaultCategories.build(now))
+        ..cards.addAll([
+          CreditCardEntity(
+            id: 'card_ouro',
+            name: 'Ourocard',
+            institution: 'BB',
+            brand: CardBrand.visa,
+            totalLimitCents: 500000,
+            usedLimitCents: 10380,
+            closingDay: 17,
+            dueDay: 28,
+            colorHex: '#F59E0B',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          CreditCardEntity(
+            id: 'card_nu',
+            name: 'Nubank',
+            institution: 'Nubank',
+            brand: CardBrand.mastercard,
+            totalLimitCents: 500000,
+            usedLimitCents: 2590,
+            closingDay: 25,
+            dueDay: 1,
+            colorHex: '#7C3AED',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ])
+        ..invoices.addAll([
+          InvoiceEntity(
+            id: 'card_ouro_2026_12',
+            cardId: 'card_ouro',
+            referenceYear: 2026,
+            referenceMonth: 12,
+            closingDate: DateTime(2026, 12, 17),
+            dueDate: DateTime(2026, 12, 28),
+            totalAmountCents: 5190,
+            paidAmountCents: 5190,
+            status: InvoiceStatus.paid,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          InvoiceEntity(
+            id: 'card_nu_2027_01',
+            cardId: 'card_nu',
+            referenceYear: 2027,
+            referenceMonth: 1,
+            closingDate: DateTime(2026, 12, 25),
+            dueDate: DateTime(2027, 1, 1),
+            totalAmountCents: 2590,
+            paidAmountCents: 0,
+            status: InvoiceStatus.open,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ])
+        ..rules.add(
+          RecurringRuleEntity(
+            id: 'rec_netflix',
+            description: 'Netflix',
+            kind: RecurringKind.expense,
+            amountCents: 5190,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_ouro',
+            frequency: RecurringFrequency.monthly,
+            startDate: DateTime(2026, 11, 19),
+            status: RecurringStatus.active,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        )
+        ..transactions.addAll([
+          TransactionEntity(
+            id: 'rec_rec_netflix_2026-11-19',
+            kind: TransactionKind.cardPurchase,
+            description: 'Netflix',
+            amountCents: 5190,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_ouro',
+            invoiceId: 'card_ouro_2026_12',
+            recurringId: 'rec_netflix',
+            occurrenceKey: 'rec_netflix_2026-11-19',
+            competencyDate: DateTime(2026, 11, 19),
+            status: TransactionStatus.pending,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          TransactionEntity(
+            id: 'rec_rec_netflix_2026-12-29',
+            kind: TransactionKind.cardPurchase,
+            description: 'Netflix',
+            amountCents: 2590,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_nu',
+            invoiceId: 'card_nu_2027_01',
+            recurringId: 'rec_netflix',
+            occurrenceKey: 'rec_netflix_2026-12-29',
+            competencyDate: DateTime(2026, 12, 29),
+            status: TransactionStatus.pending,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ]);
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(wrapMobile(const RecurringPage(), store));
+      await tester.pumpAndSettle();
+
+      // Expande a regra Netflix
+      await tester.tap(find.text('Netflix'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Mostra etiqueta diferenciadora para ocorrência em cartão diferente da regra
+      expect(find.text('Cartão: Nubank'), findsOneWidget);
+
+      // Apenas a ocorrência em fatura aberta exibe o botão de excluir
+      final deleteBtn = find.byTooltip('Excluir ocorrência');
+      expect(deleteBtn, findsOneWidget);
+
+      await tester.tap(deleteBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('Excluir ocorrência'), findsOneWidget);
+      expect(find.text('Excluir somente esta'), findsOneWidget);
+      expect(find.text('Excluir esta e as próximas'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('Excluir somente esta'));
+      await tester.pumpAndSettle();
+
+      expect(
+        store.transactions.any((t) => t.id == 'rec_rec_netflix_2026-12-29'),
+        isFalse,
+      );
+      expect(
+        store.rules.single.skippedOccurrenceKeys,
+        contains('rec_netflix_2026-12-29'),
+      );
+      expect(
+        store.cards.firstWhere((c) => c.id == 'card_nu').usedLimitCents,
+        0,
+      );
+      expect(
+        store.invoices.any((i) => i.id == 'card_nu_2027_01'),
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'RecurringPage supports "Excluir esta e as próximas" for orphan series without canceling current rule',
+        (tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final now = DateTime(2026, 12, 20);
+      final store = _Stage4Store()
+        ..categories.addAll(DefaultCategories.build(now))
+        ..cards.addAll([
+          CreditCardEntity(
+            id: 'card_ouro',
+            name: 'Ourocard',
+            institution: 'BB',
+            brand: CardBrand.visa,
+            totalLimitCents: 500000,
+            usedLimitCents: 5190,
+            closingDay: 17,
+            dueDay: 28,
+            colorHex: '#F59E0B',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          CreditCardEntity(
+            id: 'card_nu',
+            name: 'Nubank',
+            institution: 'Nubank',
+            brand: CardBrand.mastercard,
+            totalLimitCents: 500000,
+            usedLimitCents: 5180,
+            closingDay: 25,
+            dueDay: 1,
+            colorHex: '#7C3AED',
+            defaultInstallments: 1,
+            isActive: true,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ])
+        ..invoices.addAll([
+          InvoiceEntity(
+            id: 'card_ouro_2027_01',
+            cardId: 'card_ouro',
+            referenceYear: 2027,
+            referenceMonth: 1,
+            closingDate: DateTime(2027, 1, 17),
+            dueDate: DateTime(2027, 1, 28),
+            totalAmountCents: 5190,
+            paidAmountCents: 0,
+            status: InvoiceStatus.open,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          InvoiceEntity(
+            id: 'card_nu_2026_12',
+            cardId: 'card_nu',
+            referenceYear: 2026,
+            referenceMonth: 12,
+            closingDate: DateTime(2026, 12, 25),
+            dueDate: DateTime(2027, 1, 1),
+            totalAmountCents: 2590,
+            paidAmountCents: 0,
+            status: InvoiceStatus.open,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          InvoiceEntity(
+            id: 'card_nu_2027_01',
+            cardId: 'card_nu',
+            referenceYear: 2027,
+            referenceMonth: 1,
+            closingDate: DateTime(2027, 1, 25),
+            dueDate: DateTime(2027, 2, 1),
+            totalAmountCents: 2590,
+            paidAmountCents: 0,
+            status: InvoiceStatus.open,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ])
+        ..rules.add(
+          RecurringRuleEntity(
+            id: 'rec_netflix',
+            description: 'Netflix',
+            kind: RecurringKind.expense,
+            amountCents: 5190,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_ouro',
+            frequency: RecurringFrequency.monthly,
+            startDate: DateTime(2026, 12, 19),
+            status: RecurringStatus.active,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        )
+        ..transactions.addAll([
+          TransactionEntity(
+            id: 'rec_rec_netflix_2026-11-29',
+            kind: TransactionKind.cardPurchase,
+            description: 'Netflix',
+            amountCents: 2590,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_nu',
+            invoiceId: 'card_nu_2026_12',
+            recurringId: 'rec_netflix',
+            occurrenceKey: 'rec_netflix_2026-11-29',
+            competencyDate: DateTime(2026, 11, 29),
+            status: TransactionStatus.pending,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          TransactionEntity(
+            id: 'rec_rec_netflix_2026-12-19',
+            kind: TransactionKind.cardPurchase,
+            description: 'Netflix',
+            amountCents: 5190,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_ouro',
+            invoiceId: 'card_ouro_2027_01',
+            recurringId: 'rec_netflix',
+            occurrenceKey: 'rec_netflix_2026-12-19',
+            competencyDate: DateTime(2026, 12, 19),
+            status: TransactionStatus.pending,
+            createdAt: now,
+            updatedAt: now,
+          ),
+          TransactionEntity(
+            id: 'rec_rec_netflix_2026-12-29',
+            kind: TransactionKind.cardPurchase,
+            description: 'Netflix',
+            amountCents: 2590,
+            categoryId: 'cat_exp_services',
+            cardId: 'card_nu',
+            invoiceId: 'card_nu_2027_01',
+            recurringId: 'rec_netflix',
+            occurrenceKey: 'rec_netflix_2026-12-29',
+            competencyDate: DateTime(2026, 12, 29),
+            status: TransactionStatus.pending,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        ]);
+      addTearDown(store.dispose);
+
+      await tester.pumpWidget(wrapMobile(const RecurringPage(), store));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Netflix'));
+      await tester.pumpAndSettle();
+
+      // Ocorrências ordenadas desc: 29/12 (Nubank), 19/12 (Ourocard), 29/11 (Nubank).
+      // Clica em excluir na de 29/11 (último botão de excluir da lista).
+      final deleteButtons = find.byTooltip('Excluir ocorrência');
+      expect(deleteButtons, findsNWidgets(3));
+      await tester.ensureVisible(deleteButtons.last);
+      await tester.pumpAndSettle();
+      await tester.tap(deleteButtons.last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Excluir esta e as próximas'));
+      await tester.pumpAndSettle();
+
+      // Removeu 29/11 e 29/12 do Nubank, mas manteve 19/12 e regra ativa no Ourocard.
+      expect(store.transactions.length, 1);
+      expect(store.transactions.single.id, 'rec_rec_netflix_2026-12-19');
+      expect(store.cards.firstWhere((c) => c.id == 'card_nu').usedLimitCents, 0);
+      expect(store.cards.firstWhere((c) => c.id == 'card_ouro').usedLimitCents, 5190);
+      expect(store.rules.single.status, RecurringStatus.active);
       expect(tester.takeException(), isNull);
     });
   });

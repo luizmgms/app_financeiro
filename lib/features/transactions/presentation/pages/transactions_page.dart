@@ -14,6 +14,9 @@ import '../../../accounts/presentation/widgets/transfer_form_dialog.dart';
 import '../../../categories/application/providers/category_providers.dart';
 import '../../../credit_cards/application/providers/credit_card_providers.dart';
 import '../../../profile/application/providers/profile_providers.dart';
+import '../../../recurring/application/controllers/recurring_controller.dart';
+import '../../../recurring/domain/entities/recurring_rule_entity.dart';
+import '../../../recurring/presentation/widgets/recurring_occurrence_delete_dialog.dart';
 import '../../application/controllers/transaction_controller.dart';
 import '../../application/providers/transaction_providers.dart';
 import '../../domain/entities/transaction_entity.dart';
@@ -100,7 +103,32 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
     }
   }
 
-  Future<void> _confirmDelete(TransactionEntity tx) async {
+  Future<void> _confirmDelete(
+    TransactionEntity tx, {
+    required String locale,
+    required String currency,
+  }) async {
+    if (tx.recurringId != null && tx.recurringId!.isNotEmpty) {
+      final scope = await showRecurringOccurrenceDeleteDialog(
+        context,
+        occurrence: tx,
+        locale: locale,
+        currency: currency,
+      );
+      if (scope == null || !mounted) return;
+      if (scope == RecurringDeletionScope.onlyThis) {
+        await ref
+            .read(transactionControllerProvider.notifier)
+            .deleteTransaction(tx);
+      } else {
+        await ref.read(recurringControllerProvider.notifier).deleteOccurrence(
+              occurrence: tx,
+              scope: scope,
+            );
+      }
+      return;
+    }
+
     final isTransfer = tx.kind == TransactionKind.transfer;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -133,25 +161,45 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
     }
   }
 
+  void _showActionFeedback({
+    String? errorMessage,
+    String? prevErrorMessage,
+    String? successMessage,
+    String? prevSuccessMessage,
+  }) {
+    if (!mounted) return;
+    if (errorMessage != null && errorMessage != prevErrorMessage) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(errorMessage),
+          backgroundColor: AppColors.expense,
+        ),
+      );
+    } else if (successMessage != null && successMessage != prevSuccessMessage) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(successMessage)),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.listen<TransactionActionState>(transactionControllerProvider,
         (prev, next) {
-      if (!mounted) return;
-      if (next.errorMessage != null &&
-          next.errorMessage != prev?.errorMessage) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(next.errorMessage!),
-            backgroundColor: AppColors.expense,
-          ),
-        );
-      } else if (next.successMessage != null &&
-          next.successMessage != prev?.successMessage) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(next.successMessage!)),
-        );
-      }
+      _showActionFeedback(
+        errorMessage: next.errorMessage,
+        prevErrorMessage: prev?.errorMessage,
+        successMessage: next.successMessage,
+        prevSuccessMessage: prev?.successMessage,
+      );
+    });
+    ref.listen<RecurringActionState>(recurringControllerProvider, (prev, next) {
+      _showActionFeedback(
+        errorMessage: next.errorMessage,
+        prevErrorMessage: prev?.errorMessage,
+        successMessage: next.successMessage,
+        prevSuccessMessage: prev?.successMessage,
+      );
     });
 
     ref.listen<TransactionKind?>(
@@ -633,7 +681,11 @@ class _TransactionsPageState extends ConsumerState<TransactionsPage> {
                               context,
                               duplicateFrom: tx,
                             ),
-                            onDelete: () => _confirmDelete(tx),
+                            onDelete: () => _confirmDelete(
+                              tx,
+                              locale: locale,
+                              currency: currency,
+                            ),
                           );
                         },
                       ),

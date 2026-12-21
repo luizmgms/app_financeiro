@@ -484,6 +484,11 @@ class _FakeRecurringRepo implements RecurringRepository {
     required int amountCents,
     String? notes,
   }) async {}
+  @override
+  Future<void> deleteThisAndFollowingOccurrences({
+    required String userId,
+    required TransactionEntity anchorOccurrence,
+  }) async {}
 }
 
 class _FakeNotificationRepo implements NotificationRepository {

@@ -1,3 +1,4 @@
+import '../../../transactions/domain/entities/transaction_entity.dart';
 import '../entities/recurring_rule_entity.dart';
 
 /// Contrato de persistência e geração idempotente de contas recorrentes.
@@ -41,5 +42,12 @@ abstract interface class RecurringRepository {
     required String description,
     required int amountCents,
     String? notes,
+  });
+
+  /// Exclui [anchorOccurrence] e todas as ocorrências pendentes subsequentes da série,
+  /// atualizando faturas/limites/saldo e encerrando ou cancelando a regra quando aplicável.
+  Future<void> deleteThisAndFollowingOccurrences({
+    required String userId,
+    required TransactionEntity anchorOccurrence,
   });
 }

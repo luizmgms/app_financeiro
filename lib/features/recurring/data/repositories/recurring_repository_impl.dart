@@ -2,6 +2,7 @@ import 'package:firebase_core/firebase_core.dart';
 import '../../../../core/errors/failures.dart';
 import '../../../../core/errors/firebase_error_mapper.dart';
 import '../../../../core/services/firebase_bootstrap_service.dart';
+import '../../../transactions/domain/entities/transaction_entity.dart';
 import '../../domain/entities/recurring_rule_entity.dart';
 import '../../domain/repositories/recurring_repository.dart';
 import '../datasources/recurring_remote_datasource.dart';
@@ -144,6 +145,25 @@ class RecurringRepositoryImpl implements RecurringRepository {
       throw mapFirebaseFailure(
         error,
         fallbackMessage: 'Não foi possível atualizar a ocorrência no cartão.',
+      );
+    }
+  }
+
+  @override
+  Future<void> deleteThisAndFollowingOccurrences({
+    required String userId,
+    required TransactionEntity anchorOccurrence,
+  }) async {
+    _ensureReady();
+    try {
+      await _datasource.deleteThisAndFollowingOccurrences(
+        userId: userId,
+        anchorOccurrence: anchorOccurrence,
+      );
+    } on FirebaseException catch (error) {
+      throw mapFirebaseFailure(
+        error,
+        fallbackMessage: 'Não foi possível excluir as ocorrências da recorrência.',
       );
     }
   }
